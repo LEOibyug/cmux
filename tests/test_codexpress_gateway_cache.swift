@@ -37,6 +37,18 @@ struct CodexpressGatewayCacheTests {
         expect(snapshot.sources.first?.quota?.windows.isEmpty == true, "a timestamp-only quota keeps its source without inventing a quota window")
         expect(snapshot.fixedSourceID == "provider" && a.isStale(at: Date(timeIntervalSince1970: 161)), "cached routing and stale fetch time")
 
+        let userScoped = #"{"version":1,"mode":"remote","instance_id":"A","endpoint":"https://a.invalid","scope":"user","user_id":"u1","fetched_at":100,"user":{"id":"u1","name":"Fixture","enabled":true,"expired":false,"quota_exceeded":true,"active_requests":2,"limits":{"max_concurrent_requests":3,"daily_usd":12},"totals":{"daily_usd":11.5,"daily_tokens":123}}}"#
+        try publish(userScoped)
+        guard case let .remote(personal) = await client.gateway(), let user = personal.user else { fatalError("user quota without sources was dropped") }
+        expect(personal.snapshot == nil && user.id == "u1" && user.quotaExceeded && user.activeRequests == 2, "personal status")
+        expect(user.limits.dailyUSD == 12 && user.totals.dailyUSD == 11.5, "personal quota values")
+        let withSources = String(userScoped.dropLast()) + #","snapshot":{"running":true,"mode":"auto","sources":[]}}"#
+        try publish(withSources)
+        guard case let .remote(combined) = await client.gateway() else { fatalError("combined cache was dropped") }
+        expect(combined.user == user && combined.snapshot?.running == true, "runtime can accompany user quota")
+        try publish(userScoped.replacingOccurrences(of: #""user_id":"u1""#, with: #""user_id":"u2""#))
+        expect(await client.gateway() == .unavailable, "mismatched user cannot be displayed")
+
         // Click from the old local row, including a card action. Must reject before credential selection.
         let staleActions: [CodexpressManagementAction] = [.takeover(sourceID: "provider"), .requestReset(sourceID: "provider", requestID: UUID())]
         for action in staleActions {

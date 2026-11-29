@@ -232,6 +232,39 @@ extension CodexpressSnapshot.Source {
     }
 }
 
+struct CodexpressUserSummary: Decodable, Sendable, Equatable {
+    struct Quota: Decodable, Sendable, Equatable {
+        let dailyUSD: Double?
+        let monthlyUSD: Double?
+        let dailyTokens: Int?
+        let monthlyTokens: Int?
+        let maxConcurrentRequests: Int?
+
+        private enum CodingKeys: String, CodingKey {
+            case dailyUSD = "daily_usd"
+            case monthlyUSD = "monthly_usd"
+            case dailyTokens = "daily_tokens"
+            case monthlyTokens = "monthly_tokens"
+            case maxConcurrentRequests = "max_concurrent_requests"
+        }
+    }
+
+    let id: String
+    let name: String
+    let enabled: Bool
+    let expired: Bool
+    let quotaExceeded: Bool
+    let activeRequests: Int
+    let limits: Quota
+    let totals: Quota
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, enabled, expired, limits, totals
+        case quotaExceeded = "quota_exceeded"
+        case activeRequests = "active_requests"
+    }
+}
+
 /// The endpoint is a display label, never a management or model request destination.
 enum CodexpressGateway: Sendable, Equatable {
     struct Revision: Sendable, Equatable {
@@ -246,6 +279,7 @@ enum CodexpressGateway: Sendable, Equatable {
         let endpoint: String
         let fetchedAt: Date?
         let snapshot: CodexpressSnapshot?
+        let user: CodexpressUserSummary?
 
         func isStale(at date: Date) -> Bool {
             guard let fetchedAt else { return true }
@@ -270,11 +304,15 @@ enum CodexpressGateway: Sendable, Equatable {
             let endpoint: String?
             let fetched_at: Double?
             let snapshot: CodexpressSnapshot?
+            let scope: String?
+            let user_id: String?
+            let user: CodexpressUserSummary?
         }
         let value = try JSONDecoder().decode(Publication.self, from: data)
         guard value.version == 1 else { self = .unavailable; return }
         switch value.mode {
-        case "local" where value.instance_id == nil && value.endpoint == nil && value.snapshot == nil && value.fetched_at == nil:
+        case "local" where value.instance_id == nil && value.endpoint == nil && value.snapshot == nil && value.fetched_at == nil
+            && value.scope == nil && value.user_id == nil && value.user == nil:
             self = .local(revision)
         case "remote":
             guard let id = value.instance_id, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -285,7 +323,15 @@ enum CodexpressGateway: Sendable, Equatable {
                 self = .unavailable; return
             }
             let date = value.fetched_at.flatMap { (0...253402300799).contains($0) ? Date(timeIntervalSince1970: $0) : nil }
-            self = .remote(Remote(instanceID: id, endpoint: endpoint, fetchedAt: date, snapshot: value.snapshot))
+            if value.scope == "user" {
+                guard let user = value.user, !user.id.isEmpty, value.user_id == user.id else {
+                    self = .unavailable; return
+                }
+                self = .remote(Remote(instanceID: id, endpoint: endpoint, fetchedAt: date, snapshot: value.snapshot, user: user))
+            } else {
+                guard value.scope == nil, value.user == nil else { self = .unavailable; return }
+                self = .remote(Remote(instanceID: id, endpoint: endpoint, fetchedAt: date, snapshot: value.snapshot, user: nil))
+            }
         default:
             self = .unavailable
         }

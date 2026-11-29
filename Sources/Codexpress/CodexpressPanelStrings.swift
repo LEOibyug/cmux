@@ -6,6 +6,12 @@ struct CodexpressPanelStrings {
     var remoteTitle: String { String(localized: "codexpress.panel.remoteTitle", defaultValue: "Remote gateway") }
     var cacheUnavailable: String { String(localized: "codexpress.panel.cacheUnavailable", defaultValue: "Gateway selection unavailable. Open Codexpress to check the connection.") }
     var noRemoteSnapshot: String { String(localized: "codexpress.panel.noRemoteSnapshot", defaultValue: "No cached remote status yet. Open Codexpress to refresh it.") }
+    var userExpired: String { String(localized: "codexpress.panel.userExpired", defaultValue: "Expired") }
+    var userQuotaExceeded: String { String(localized: "codexpress.panel.userQuotaExceeded", defaultValue: "Quota reached") }
+    var userDailySpend: String { String(localized: "codexpress.panel.userDailySpend", defaultValue: "Daily spend") }
+    var userMonthlySpend: String { String(localized: "codexpress.panel.userMonthlySpend", defaultValue: "Monthly spend") }
+    var userDailyTokens: String { String(localized: "codexpress.panel.userDailyTokens", defaultValue: "Daily tokens") }
+    var userMonthlyTokens: String { String(localized: "codexpress.panel.userMonthlyTokens", defaultValue: "Monthly tokens") }
     var snapshotTimeUnknown: String { String(localized: "codexpress.panel.snapshotTimeUnknown", defaultValue: "Snapshot time unknown") }
     var expand: String { String(localized: "codexpress.panel.expand", defaultValue: "Expand Codexpress") }
     var collapse: String { String(localized: "codexpress.panel.collapse", defaultValue: "Collapse Codexpress") }
