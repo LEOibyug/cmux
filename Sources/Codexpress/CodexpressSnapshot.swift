@@ -280,6 +280,7 @@ enum CodexpressGateway: Sendable, Equatable {
         let fetchedAt: Date?
         let snapshot: CodexpressSnapshot?
         let user: CodexpressUserSummary?
+        var sourceStatusDenied = false
 
         func isStale(at date: Date) -> Bool {
             guard let fetchedAt else { return true }
@@ -305,6 +306,7 @@ enum CodexpressGateway: Sendable, Equatable {
             let fetched_at: Double?
             let snapshot: CodexpressSnapshot?
             let scope: String?
+            let show_sources: Bool?
             let user_id: String?
             let user: CodexpressUserSummary?
         }
@@ -312,7 +314,7 @@ enum CodexpressGateway: Sendable, Equatable {
         guard value.version == 1 else { self = .unavailable; return }
         switch value.mode {
         case "local" where value.instance_id == nil && value.endpoint == nil && value.snapshot == nil && value.fetched_at == nil
-            && value.scope == nil && value.user_id == nil && value.user == nil:
+            && value.scope == nil && value.user_id == nil && value.user == nil && value.show_sources == nil:
             self = .local(revision)
         case "remote":
             guard let id = value.instance_id, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -327,9 +329,11 @@ enum CodexpressGateway: Sendable, Equatable {
                 guard let user = value.user, !user.id.isEmpty, value.user_id == user.id else {
                     self = .unavailable; return
                 }
-                self = .remote(Remote(instanceID: id, endpoint: endpoint, fetchedAt: date, snapshot: value.snapshot, user: user))
+                let showsSources = value.show_sources ?? (value.snapshot != nil)
+                self = .remote(Remote(instanceID: id, endpoint: endpoint, fetchedAt: date,
+                                      snapshot: showsSources ? value.snapshot : nil, user: user, sourceStatusDenied: !showsSources))
             } else {
-                guard value.scope == nil, value.user == nil else { self = .unavailable; return }
+                guard value.scope == nil, value.user == nil, value.show_sources == nil else { self = .unavailable; return }
                 self = .remote(Remote(instanceID: id, endpoint: endpoint, fetchedAt: date, snapshot: value.snapshot, user: nil))
             }
         default:

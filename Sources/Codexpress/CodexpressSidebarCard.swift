@@ -16,7 +16,7 @@ struct CodexpressSidebarCard: View {
             if settings.enabled {
                 if let remote = coordinator.remote {
                     TimelineView(.periodic(from: .now, by: 30)) { clock in
-                        card(isStale: remote.isStale(at: clock.date))
+                        card(isStale: remote.snapshot != nil && remote.isStale(at: clock.date))
                     }
                 } else {
                     card(isStale: coordinator.connectionError != nil)
@@ -38,17 +38,6 @@ struct CodexpressSidebarCard: View {
             if isExpanded {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 3) {
-                        if let remote = coordinator.remote {
-                            if let timestamp = remote.fetchedAt {
-                                HStack(spacing: 4) {
-                                    if isStale { Text(strings.stale) }
-                                    Text(timestamp, format: .dateTime.year().month().day().hour().minute().second())
-                                }
-                                .foregroundStyle(isStale ? Color.orange : .secondary)
-                            } else if remote.snapshot != nil {
-                                Text(strings.snapshotTimeUnknown).foregroundStyle(.orange)
-                            }
-                        }
                         if let error = coordinator.connectionError {
                             Text(strings.message(for: error))
                                 .foregroundStyle(.secondary)
@@ -74,7 +63,6 @@ struct CodexpressSidebarCard: View {
                                 }
                             }
                         }
-                        if let user = coordinator.remote?.user { userQuota(user) }
                         if let snapshot = coordinator.snapshot {
                             if sources.isEmpty {
                                 Text(strings.noSources).foregroundStyle(.secondary)
@@ -97,7 +85,7 @@ struct CodexpressSidebarCard: View {
                                     onRequestReset: { coordinator.submit(for: generation) { await coordinator.requestReset(source.id) } }
                                 )
                             }
-                        } else if coordinator.connectionError == nil && coordinator.remote?.user == nil {
+                        } else if coordinator.connectionError == nil {
                             Text(statusLabel).foregroundStyle(.secondary)
                         }
                     }
@@ -141,7 +129,7 @@ struct CodexpressSidebarCard: View {
             .buttonStyle(.plain)
             .help(isExpanded ? strings.collapse : strings.expand)
             .accessibilityLabel(Text(isExpanded ? strings.collapse : strings.expand))
-            .accessibilityValue(Text(statusLabel))
+            .accessibilityValue(Text(cardStatus(isStale: isStale)))
             if settings.showActions && coordinator.gateway.isLocal {
                 Button {
                     Task { await coordinator.refreshLocal() }
@@ -166,7 +154,16 @@ struct CodexpressSidebarCard: View {
                 .accessibilityLabel(Text(strings.open))
             }
         }
-        .help([statusLabel, coordinator.snapshot.map(modeLabel)].compactMap { $0 }.joined(separator: " · "))
+        .help(cardStatus(isStale: isStale))
+    }
+
+    private func cardStatus(isStale: Bool) -> String {
+        if let remote = coordinator.remote {
+            guard remote.snapshot != nil else { return statusLabel }
+            let time = remote.fetchedAt?.formatted(date: .abbreviated, time: .standard) ?? strings.snapshotTimeUnknown
+            return [statusLabel, isStale ? strings.stale : nil, time].compactMap { $0 }.joined(separator: " · ")
+        }
+        return [statusLabel, coordinator.snapshot.map(modeLabel)].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func contentHeight(for sources: [CodexpressSnapshot.Source]) -> CGFloat {
@@ -174,9 +171,7 @@ struct CodexpressSidebarCard: View {
         let separators = CGFloat(max(0, sources.count - 1)) * 7
         let errorHeight: CGFloat = coordinator.connectionError != nil || coordinator.actionError != nil ? 50 : 0
         let fontScale = CGFloat(settings.fontSize) / 11
-        let timestampHeight: CGFloat = coordinator.remote.map { $0.fetchedAt != nil || $0.snapshot != nil } == true ? 18 : 0
-        let userHeight: CGFloat = coordinator.remote?.user == nil ? 0 : 96
-        return min(230, max(36, (rowHeight + separators + timestampHeight + userHeight) * fontScale * CGFloat(magnification) / 100 + errorHeight))
+        return min(230, max(36, (rowHeight + separators) * fontScale * CGFloat(magnification) / 100 + errorHeight))
     }
 
     private var statusLabel: String {
@@ -184,7 +179,7 @@ struct CodexpressSidebarCard: View {
         if let error = coordinator.connectionError { return strings.message(for: error) }
         if case .unavailable = coordinator.gateway { return strings.cacheUnavailable }
         if let remote = coordinator.remote {
-            if let user = remote.user { return userStatus(user) }
+            if remote.sourceStatusDenied { return strings.noSourceStatusPermission }
             if remote.snapshot == nil { return strings.noRemoteSnapshot }
         }
         if coordinator.isUpdating { return strings.syncing }
@@ -194,50 +189,8 @@ struct CodexpressSidebarCard: View {
 
     private var statusColor: Color {
         if coordinator.connectionError != nil { return .orange }
-        if let user = coordinator.remote?.user {
-            if !user.enabled { return .secondary }
-            return user.expired || user.quotaExceeded ? .orange : .green
-        }
         guard let snapshot = coordinator.snapshot else { return .secondary }
         return snapshot.running ? .green : .secondary
-    }
-
-    private func userStatus(_ user: CodexpressUserSummary) -> String {
-        if !user.enabled { return strings.disabled }
-        if user.expired { return strings.userExpired }
-        if user.quotaExceeded { return strings.userQuotaExceeded }
-        return strings.healthy
-    }
-
-    @ViewBuilder private func userQuota(_ user: CodexpressUserSummary) -> some View {
-        HStack {
-            Text(user.name).fontWeight(.semibold).lineLimit(1)
-            Spacer(minLength: 4)
-            Text(userStatus(user)).foregroundStyle(.secondary)
-        }
-        quotaRow(strings.active, used: user.activeRequests.formatted(), limit: user.limits.maxConcurrentRequests?.formatted())
-        if let day = user.totals.dailyUSD {
-            quotaRow(strings.userDailySpend, used: day.formatted(.currency(code: "USD")),
-                     limit: user.limits.dailyUSD?.formatted(.currency(code: "USD")))
-        }
-        if let month = user.totals.monthlyUSD {
-            quotaRow(strings.userMonthlySpend, used: month.formatted(.currency(code: "USD")),
-                     limit: user.limits.monthlyUSD?.formatted(.currency(code: "USD")))
-        }
-        if let tokens = user.totals.dailyTokens, let limit = user.limits.dailyTokens {
-            quotaRow(strings.userDailyTokens, used: tokens.formatted(), limit: limit.formatted())
-        }
-        if let tokens = user.totals.monthlyTokens, let limit = user.limits.monthlyTokens {
-            quotaRow(strings.userMonthlyTokens, used: tokens.formatted(), limit: limit.formatted())
-        }
-    }
-
-    private func quotaRow(_ title: String, used: String, limit: String?) -> some View {
-        HStack {
-            Text(title).foregroundStyle(.secondary)
-            Spacer(minLength: 4)
-            Text(limit.map { "\(used) / \($0)" } ?? used).monospacedDigit()
-        }
     }
 
     private func modeLabel(_ snapshot: CodexpressSnapshot) -> String {

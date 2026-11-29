@@ -40,12 +40,19 @@ struct CodexpressGatewayCacheTests {
         let userScoped = #"{"version":1,"mode":"remote","instance_id":"A","endpoint":"https://a.invalid","scope":"user","user_id":"u1","fetched_at":100,"user":{"id":"u1","name":"Fixture","enabled":true,"expired":false,"quota_exceeded":true,"active_requests":2,"limits":{"max_concurrent_requests":3,"daily_usd":12},"totals":{"daily_usd":11.5,"daily_tokens":123}}}"#
         try publish(userScoped)
         guard case let .remote(personal) = await client.gateway(), let user = personal.user else { fatalError("user quota without sources was dropped") }
-        expect(personal.snapshot == nil && user.id == "u1" && user.quotaExceeded && user.activeRequests == 2, "personal status")
+        expect(personal.sourceStatusDenied && personal.snapshot == nil && user.id == "u1" && user.quotaExceeded && user.activeRequests == 2, "personal status")
         expect(user.limits.dailyUSD == 12 && user.totals.dailyUSD == 11.5, "personal quota values")
         let withSources = String(userScoped.dropLast()) + #","snapshot":{"running":true,"mode":"auto","sources":[]}}"#
         try publish(withSources)
         guard case let .remote(combined) = await client.gateway() else { fatalError("combined cache was dropped") }
-        expect(combined.user == user && combined.snapshot?.running == true, "runtime can accompany user quota")
+        expect(!combined.sourceStatusDenied && combined.user == user && combined.snapshot?.running == true,
+               "legacy runtime implies permission")
+        try publish(String(userScoped.dropLast()) + #","show_sources":true}"#)
+        guard case let .remote(waiting) = await client.gateway() else { fatalError("missing user publication") }
+        expect(!waiting.sourceStatusDenied && waiting.snapshot == nil, "authorized user may still be waiting for status")
+        try publish(String(withSources.dropLast()) + #","show_sources":false}"#)
+        guard case let .remote(denied) = await client.gateway() else { fatalError("missing denied user publication") }
+        expect(denied.sourceStatusDenied && denied.snapshot == nil, "explicit denial hides even a leftover snapshot")
         try publish(userScoped.replacingOccurrences(of: #""user_id":"u1""#, with: #""user_id":"u2""#))
         expect(await client.gateway() == .unavailable, "mismatched user cannot be displayed")
 
