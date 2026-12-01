@@ -22,6 +22,12 @@ ios/Config/AppStoreConnect.local.plist
 .ci-reload-derived-data/
 .glaeda/
 
+# Swift compiler outputs emitted in the CmuxWorkspaces package root
+/Packages/macOS/CmuxWorkspaces/*.d
+/Packages/macOS/CmuxWorkspaces/*.dia
+/Packages/macOS/CmuxWorkspaces/*.swiftdeps
+/Packages/macOS/CmuxWorkspaces/*.swiftmodule
+
 # GhosttyKit binary (built from ghostty submodule via scripts/setup.sh)
 GhosttyKit.xcframework
 GhosttyKit.xcframework.bak-*/
