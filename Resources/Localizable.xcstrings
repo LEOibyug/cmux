@@ -159407,6 +159407,29 @@
         }
       }
     },
+    "dialog.quitCmux.workingMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One or more conversations are still working. Quitting will close all windows and workspaces and may interrupt those conversations."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有对话仍在工作中。退出将关闭所有窗口和工作区，并可能中断这些对话。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有對話仍在工作中。結束 cmux 將關閉所有視窗和工作區，並可能中斷這些對話。"
+          }
+        }
+      }
+    },
     "dialog.renameTab.message": {
       "extractionState": "manual",
       "localizations": {

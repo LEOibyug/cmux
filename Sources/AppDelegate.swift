@@ -1212,12 +1212,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     var mainWindowShouldCloseObserverForTesting: ((NSWindow, Bool) -> Void)?
 #endif
     /// Main windows whose close the user already accepted in a cmux dialog
-    /// ("Close window?", "Close workspace?", ...). While a window is in this set,
-    /// the should-close path treats the close as confirmed, so closing the last
-    /// window does not stack a second "Quit cmux?" dialog on the first.
+    /// ("Close window?", "Close workspace?", ...). These confirmations cover an
+    /// ordinary quit, but not the risk of interrupting a working conversation.
     private var preconfirmedMainWindowCloses: Set<ObjectIdentifier> = []
-    // Avoid showing the quit warning twice after confirmation.
-    private var isQuitWarningConfirmed = false
+    private var pendingLastWindowQuit: (preconfirmed: Bool, onCancel: (() -> Void)?)?
+    private var relaunchOnTermination = false
     // One-shot guard for deferred terminate replies.
     private var didReplyToTerminate = false
     // True while owned asynchronous cleanup controls the terminate reply.
@@ -1228,7 +1227,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Force-exits if AppKit's terminate gauntlet wedges (#6758).
     private let terminationWatchdog = TerminationWatchdog()
     private var activeQuitConfirmationAlertPresenter: QuitConfirmationAlertPresenter?
-    private var activeQuitConfirmationOwnsTerminateRequest = false
     private var didInstallLifecycleSnapshotObservers = false
     static let screenChangeReconcileNotification = Notification.Name("com.cmuxterm.app.screenChangeReconcile")
     static let displayReconfigurationNotification = Notification.Name("com.cmuxterm.app.displayReconfiguration")
@@ -1835,6 +1833,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // A cancelled quit ends this terminate request; the next quit must reply again.
         if !shouldTerminate {
             didReplyToTerminate = false
+            relaunchOnTermination = false
             isAwaitingTerminateCleanup = false
         }
     }
@@ -1996,7 +1995,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         )
         SimulatorPanel.cancelApplicationTerminationCleanup()
         isTerminatingApp = false
-        isQuitWarningConfirmed = false
         replyToTerminateOnce(false)
         startSudoApprovalCoordinator()
 
@@ -2033,18 +2031,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // the will-terminate gauntlet bounded without cutting rollback short.
     }
 
-    private func presentQuitConfirmationAlert(
-        ownsTerminateRequest: Bool,
-        completion: @escaping QuitConfirmationAlertPresenter.Completion
-    ) {
-        guard activeQuitConfirmationAlertPresenter == nil else { return }
-        let presenter = QuitConfirmationAlertPresenter { [weak self] response, suppressionState in
+    func requestApplicationRestart() {
+        relaunchOnTermination = true
+        Self.requestApplicationTermination()
+    }
+
+    private func presentQuitConfirmationAlert(hasWorkingConversations: Bool, onCancel: (() -> Void)?) {
+        let presenter = QuitConfirmationAlertPresenter(hasWorkingConversations: hasWorkingConversations) { [weak self] response, suppressionState in
             guard let self else { return }
             self.activeQuitConfirmationAlertPresenter = nil
-            self.activeQuitConfirmationOwnsTerminateRequest = false
-            completion(response, suppressionState)
+            self.handleApplicationTerminateQuitConfirmationResponse(response, suppressionState: suppressionState)
         }
-        activeQuitConfirmationOwnsTerminateRequest = ownsTerminateRequest
+        if let onCancel { presenter.joinCancellationAction(onCancel) }
         activeQuitConfirmationAlertPresenter = presenter
         presenter.present()
     }
@@ -2060,7 +2058,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let shouldQuit = response == .alertFirstButtonReturn
         if shouldQuit {
             prepareForConfirmedAppTermination()
-            isQuitWarningConfirmed = true
             closeAllWebInspectorsBeforeAppTeardown()
             StartupBreadcrumbLog.append("appDelegate.shouldTerminate.reply", fields: ["shouldQuit": "1"])
             if deferTerminateForOwnedCleanupAndFreshSnapshot(reason: "confirmedDialog") {
@@ -2079,19 +2076,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if let reply = Self.pendingTerminateReply(
-            isAwaitingTerminateCleanup: isAwaitingTerminateCleanup,
-            hasActiveQuitConfirmation: activeQuitConfirmationAlertPresenter != nil,
-            activeQuitConfirmationOwnsTerminateRequest: activeQuitConfirmationOwnsTerminateRequest
-        ) {
-            return reply
+        if isAwaitingTerminateCleanup || activeQuitConfirmationAlertPresenter != nil {
+            return .terminateLater
         }
+        let lastWindowQuit = pendingLastWindowQuit
+        pendingLastWindowQuit = nil
+        let closeWasConfirmed = lastWindowQuit?.preconfirmed == true
+        let hasWorkingConversations = hasWorkingConversationsForQuit()
         let buildFlavor = BuildFlavor.current
         let quitConfirmationStore = QuitConfirmationStore(defaults: .standard)
         let confirmQuitMode = quitConfirmationStore.confirmQuitMode
         let quitReason = Self.currentQuitRequestReason()
-        let shouldEvaluateDirtyWorkspaces = Self.shouldEvaluateQuitConfirmationDirtyWorkspaces(
-            isQuitWarningConfirmed: isQuitWarningConfirmed,
+        let shouldEvaluateDirtyWorkspaces = !hasWorkingConversations && Self.shouldEvaluateQuitConfirmationDirtyWorkspaces(
+            isQuitWarningConfirmed: closeWasConfirmed,
             buildFlavor: buildFlavor,
             confirmQuitMode: confirmQuitMode,
             quitReason: quitReason
@@ -2108,15 +2105,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 "hasDirtyWorkspaces": hasDirtyWorkspaces ? "1" : "0",
                 "dirtyWorkspaceScan": shouldEvaluateDirtyWorkspaces ? "performed" : "skipped",
                 "quitReason": Self.breadcrumbName(for: quitReason),
-                "quitWarningConfirmed": isQuitWarningConfirmed ? "1" : "0",
+                "hasWorkingConversations": hasWorkingConversations ? "1" : "0",
+                "quitWarningConfirmed": closeWasConfirmed ? "1" : "0",
                 "quitWarningEnabled": quitConfirmationStore.isEnabled ? "1" : "0"
             ]
         )
 
-        // If the user already confirmed via the Cmd+Q shortcut warning dialog,
-        // or policy skips the warning, avoid a second alert.
-        if !quitConfirmationStore.shouldShowConfirmation(
-            isQuitWarningConfirmed: isQuitWarningConfirmed,
+        // A window/workspace close confirmation covers the ordinary warning only.
+        // Even a session-end Apple event is cancellable; Force Quit bypasses AppKit.
+        if !hasWorkingConversations && !quitConfirmationStore.shouldShowConfirmation(
+            isQuitWarningConfirmed: closeWasConfirmed,
             hasDirtyWorkspaces: hasDirtyWorkspaces,
             isDevBuild: buildFlavor == .dev,
             quitReason: quitReason
@@ -2126,7 +2124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             let reason: String
             if quitReason != .user {
                 reason = Self.breadcrumbName(for: quitReason)
-            } else if isQuitWarningConfirmed {
+            } else if closeWasConfirmed {
                 reason = "confirmed"
             } else if buildFlavor == .dev {
                 reason = "devBuild"
@@ -2143,14 +2141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return .terminateNow
         }
 
-        // Show the same confirmation dialog used by the Cmd+Q shortcut path,
-        // then reply asynchronously so we can return .terminateLater now.
-        presentQuitConfirmationAlert(ownsTerminateRequest: true) { [weak self] response, suppressionState in
-            self?.handleApplicationTerminateQuitConfirmationResponse(
-                response,
-                suppressionState: suppressionState
-            )
-        }
+        presentQuitConfirmationAlert(hasWorkingConversations: hasWorkingConversations, onCancel: lastWindowQuit?.onCancel)
         StartupBreadcrumbLog.append("appDelegate.shouldTerminate.later")
         return .terminateLater
     }
@@ -2223,6 +2214,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // tail has completed; a teardown crash must remain recoverable next run.
         if didArmSessionLaunchSentinel {
             GhosttyCrashBreadcrumb.markSessionCleanExit()
+        }
+        if relaunchOnTermination {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            task.arguments = ["-n", Bundle.main.bundlePath]
+            try? task.run()
         }
     }
 
@@ -6236,9 +6233,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return accepted
     }
 
+    private func isSoleMainWindow(_ window: NSWindow) -> Bool {
+        let routes = mainWindowSessionPersistenceRoutes()
+        return routes.count == 1 && routes[0].window === window
+    }
+
     @discardableResult
     func closeWindowWithConfirmation(_ window: NSWindow) -> Bool {
         guard isMainTerminalWindow(window) else {
+            window.performClose(nil)
+            return true
+        }
+        if isSoleMainWindow(window), hasWorkingConversationsForQuit() {
+            // Its close becomes a quit. Show the conversation warning, not two dialogs.
             window.performClose(nil)
             return true
         }
@@ -6278,9 +6285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return true
     }
 
-    /// Closes a main window whose close the user already confirmed. The
-    /// window-should-close path still applies its last-window policy, but it
-    /// does not ask the user a second time.
+    /// A confirmed window close skips the ordinary last-window quit warning only.
     func performPreconfirmedMainWindowClose(_ window: NSWindow) {
         withPreconfirmedMainWindowClose(window) {
             window.performClose(nil)
@@ -13429,52 +13434,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         )
     }
 
-    private func handleQuitShortcutWarning(
-        onCancel: (() -> Void)? = nil
-    ) -> Bool {
-        if let activeQuitConfirmationAlertPresenter {
-            if let onCancel {
-                activeQuitConfirmationAlertPresenter.joinCancellationAction(onCancel)
-            }
-            return true
-        }
-        let buildFlavor = BuildFlavor.current
-        let quitConfirmationStore = QuitConfirmationStore(defaults: .standard)
-        let confirmQuitMode = quitConfirmationStore.confirmQuitMode
-        let shouldEvaluateDirtyWorkspaces = Self.shouldEvaluateQuitConfirmationDirtyWorkspaces(
-            isQuitWarningConfirmed: false,
-            buildFlavor: buildFlavor,
-            confirmQuitMode: confirmQuitMode
-        )
-        let hasDirtyWorkspaces = shouldEvaluateDirtyWorkspaces
-            ? hasQuitConfirmationDirtyWorkspaces()
-            : false
-        if !quitConfirmationStore.shouldShowConfirmation(
-            isQuitWarningConfirmed: false,
-            hasDirtyWorkspaces: hasDirtyWorkspaces,
-            isDevBuild: buildFlavor == .dev
-        ) {
-            Self.requestApplicationTermination()
-            return true
-        }
-
-        presentQuitConfirmationAlert(ownsTerminateRequest: false) { [weak self] response, suppressionState in
-            if suppressionState == .on {
-                QuitConfirmationStore(defaults: .standard).setEnabled(false)
-            }
-
-            if response == .alertFirstButtonReturn {
-                // Mark as confirmed so applicationShouldTerminate does not show a
-                // second alert when NSApp.terminate re-enters the delegate callback.
-                self?.isQuitWarningConfirmed = true
-                AppDelegate.requestApplicationTermination()
-            } else {
-                onCancel?()
-            }
-        }
-        return true
-    }
-
     /// Dispatches configured shortcuts using the event window’s focus and chord state.
     private func handleCustomShortcut(event: NSEvent) -> Bool {
         guard event.type == .keyDown else {
@@ -14114,7 +14073,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
 
         if matchConfiguredShortcut(event: event, action: .quit) {
-            return handleQuitShortcutWarning()
+            if activeQuitConfirmationAlertPresenter == nil { Self.requestApplicationTermination() }
+            return true
         }
         if matchConfiguredShortcut(event: event, action: .openSettings) {
             openPreferencesWindow(debugSource: "shortcut.openSettings")
@@ -16982,44 +16942,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 app.executableURL,
                 mainExecutableURL: Self.bundleExecutableURL(of: app)
             ) else { continue }
-            switch SingleInstanceConflictPolicy(environment: environment).action(
+            let policy = SingleInstanceConflictPolicy(environment: environment).action(
                 currentBundleURL: Bundle.main.bundleURL,
                 existingBundleURL: app.bundleURL
-            ) {
-            case .yieldToExisting:
-                // Another bundle sharing this id (a local Release build, a
-                // tool-launched copy) must not kill the user's running app.
-                // Exit without a session save: both share the snapshot file.
-                StartupBreadcrumbLog.append(
-                    "singleInstance.enforce.yield",
-                    fields: [
-                        "bundleIdentifier": bundleId,
-                        "existingPid": String(app.processIdentifier),
-                        "existingBundlePath": app.bundleURL?.path ?? "nil"
-                    ]
-                )
-                NSLog(
-                    "cmux: another instance with bundle id %@ is running from %@; exiting instead of replacing it (set %@=1 to replace)",
-                    bundleId,
-                    app.bundleURL?.path ?? "an unknown path",
-                    SingleInstanceConflictPolicy.allowReplacingEnvironmentKey
-                )
-                app.activate(options: [.activateAllWindows])
-                // _exit skips teardown while Ghostty threads are still running.
-                _exit(0)
-            case .replaceExisting:
+            )
+            if policy == .replaceExisting {
                 quitRequestedPids.append(String(app.processIdentifier))
-                // Graceful quit first so the older instance saves its session;
-                // force only if it is still running after the timeout.
-                app.terminate()
-                DispatchQueue.main.asyncAfter(
-                    deadline: .now() + SingleInstanceConflictPolicy.gracefulTerminationTimeout
-                ) {
-                    if !app.isTerminated {
-                        _ = app.forceTerminate()
-                    }
+                // Only the incoming instance waits. Never turn a pending or cancelled
+                // quit dialog in the session owner into a force-quit on a timer.
+                let exited = DispatchSemaphore(value: 0)
+                let source = DispatchSource.makeProcessSource(
+                    identifier: app.processIdentifier, eventMask: .exit, queue: .global()
+                )
+                source.setEventHandler { exited.signal() }
+                source.activate()
+                defer { source.cancel() }
+                let deadline = DispatchTime.now() + SingleInstanceConflictPolicy.gracefulTerminationTimeout
+                if app.isTerminated || (app.terminate() && exited.wait(timeout: deadline) == .success) {
+                    continue
                 }
             }
+            // Yield without saving over the existing instance's session snapshot.
+            StartupBreadcrumbLog.append(
+                "singleInstance.enforce.yield",
+                fields: [
+                    "bundleIdentifier": bundleId,
+                    "existingPid": String(app.processIdentifier),
+                    "existingBundlePath": app.bundleURL?.path ?? "nil"
+                ]
+            )
+            NSLog("cmux: yielding to running instance %@ (pid %d)", bundleId, app.processIdentifier)
+            app.activate(options: [.activateAllWindows])
+            _exit(0)
         }
         StartupBreadcrumbLog.append(
             "singleInstance.enforce.complete",
@@ -17097,9 +17051,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 ]
             )
             app.terminate()
-            if !app.isTerminated {
-                _ = app.forceTerminate()
-            }
             NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
         }
     }
@@ -17383,24 +17334,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // that stale callback stand in for the surviving owner.
         guard !hasCommittedMainWindowClose(candidateWindow) else { return true }
 
-        let authoritativeRoutes = mainWindowSessionPersistenceRoutes()
-        guard authoritativeRoutes.count == 1,
-              authoritativeRoutes[0].window === candidateWindow else {
-            return true
-        }
+        guard isSoleMainWindow(candidateWindow) else { return true }
 
-        // The user already accepted a close dialog for this window, so that
-        // answer covers the quit it turns into. Asking again would show two
-        // dialogs for one action.
-        if closeAlreadyConfirmed {
-            isQuitWarningConfirmed = true
+        if let presenter = activeQuitConfirmationAlertPresenter {
+            if let onCancel { presenter.joinCancellationAction(onCancel) }
+        } else if pendingLastWindowQuit == nil {
+            pendingLastWindowQuit = (closeAlreadyConfirmed, onCancel)
             Self.requestApplicationTermination()
-            return false
+        } else if let onCancel {
+            pendingLastWindowQuit?.onCancel = onCancel
         }
-
-        // Use the same quit policy as Cmd+Q and app termination. When the
-        // policy shows the dialog, Cancel still restores the exited shell.
-        _ = handleQuitShortcutWarning(onCancel: onCancel)
         return false
     }
 

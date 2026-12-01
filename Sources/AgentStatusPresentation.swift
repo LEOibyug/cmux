@@ -50,6 +50,8 @@ struct AgentStatusPresentation: Equatable, Sendable {
 
     var isAnimating: Bool { state == .running }
 
+    var hasActiveWork: Bool { state == .running || state == .waiting }
+
     /// One short state label for both sidebar and tab chrome; details stay in help.
     var text: String {
         switch state {

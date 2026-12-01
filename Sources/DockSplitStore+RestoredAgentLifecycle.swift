@@ -19,6 +19,7 @@ extension DockSplitStore {
         invalidatedCachedTransferAgentSessionPanelIds.remove(panelId)
         replacedCachedTransferAgentSessionPanelIds.remove(panelId)
         agentRuntimeByPanelId.removeValue(forKey: panelId)
+        programStatusStoresByPanelId.removeValue(forKey: panelId)
         syncAgentNeedsInputAttention(panelId: panelId, runtime: nil)
         restoredPanelTitleBoundariesByPanelId.removeValue(forKey: panelId)
     }
@@ -28,6 +29,7 @@ extension DockSplitStore {
         flushPendingTerminalTitleUpdate(panelId: panelId)
         let previousState = terminal.shellActivity.state
         terminal.updateShellActivityState(state)
+        if state == .promptIdle { programStatusStoresByPanelId[panelId]?.dropTransient() }
         // A transferred terminal can already report promptIdle before the
         // destination receives its first prompt marker. Replaying that
         // idempotent marker is still meaningful to the restore boundary: it
@@ -144,6 +146,7 @@ extension DockSplitStore {
     }
 
     func adoptSessionRestoreState(from detached: Workspace.DetachedSurfaceTransfer) {
+        programStatusStoresByPanelId[detached.panelId] = detached.programStatusStore
         invalidatedCachedTransferAgentSessionPanelIds.remove(detached.panelId)
         replacedCachedTransferAgentSessionPanelIds.remove(detached.panelId)
         storeRestoredPanelTitleBoundary(
@@ -440,7 +443,7 @@ extension DockSplitStore {
         )
     }
 
-    private static func agentStatusKey(
+    static func agentStatusKey(
         forAgentPIDKey key: String,
         runtime: Workspace.DetachedAgentRuntimeState
     ) -> String {

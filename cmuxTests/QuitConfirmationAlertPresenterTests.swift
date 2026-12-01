@@ -71,14 +71,6 @@ struct QuitConfirmationAlertPresenterTests {
                 quitReason: .sessionEnd
             )
         )
-        #expect(
-            !AppDelegate.shouldEvaluateQuitConfirmationDirtyWorkspaces(
-                isQuitWarningConfirmed: false,
-                buildFlavor: .stable,
-                confirmQuitMode: .dirtyOnly,
-                quitReason: .updateRelaunch
-            )
-        )
     }
 
     /// Regression coverage for issue #10788: `simulate_shortcut cmd+q` arrives
@@ -134,38 +126,6 @@ struct QuitConfirmationAlertPresenterTests {
                 phase: .ownedRuntimeCleanup,
                 hasOwnedRuntimeCleanup: false
             ) == .persistCachedSnapshotAndTerminate
-        )
-    }
-
-    @Test
-    func pendingTerminateReplyWaitsForOwnedCleanupOrTerminateOwnedConfirmation() {
-        #expect(
-            AppDelegate.pendingTerminateReply(
-                isAwaitingTerminateCleanup: true,
-                hasActiveQuitConfirmation: false,
-                activeQuitConfirmationOwnsTerminateRequest: false
-            ) == .terminateLater
-        )
-        #expect(
-            AppDelegate.pendingTerminateReply(
-                isAwaitingTerminateCleanup: false,
-                hasActiveQuitConfirmation: true,
-                activeQuitConfirmationOwnsTerminateRequest: true
-            ) == .terminateLater
-        )
-        #expect(
-            AppDelegate.pendingTerminateReply(
-                isAwaitingTerminateCleanup: false,
-                hasActiveQuitConfirmation: true,
-                activeQuitConfirmationOwnsTerminateRequest: false
-            ) == .terminateCancel
-        )
-        #expect(
-            AppDelegate.pendingTerminateReply(
-                isAwaitingTerminateCleanup: false,
-                hasActiveQuitConfirmation: false,
-                activeQuitConfirmationOwnsTerminateRequest: false
-            ) == nil
         )
     }
 

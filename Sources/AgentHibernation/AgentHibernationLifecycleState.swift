@@ -13,6 +13,8 @@ enum AgentHibernationLifecycleState: String, Codable, Sendable, Equatable, CaseI
         self = Self.parse(rawValue) ?? .unknown
     }
 
+    var hasActiveWork: Bool { self == .running || self == .backgroundWorkPending }
+
     var allowsHibernation: Bool {
         self == .idle
     }

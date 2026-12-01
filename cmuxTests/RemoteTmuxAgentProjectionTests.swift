@@ -74,5 +74,12 @@ import Testing
         )
 
         #expect(workspace.statusEntries[key]?.value == "Needs input")
+
+        // Two panes of one remote tmux window share the same cmux panel and
+        // status key. The blocked pane wins that slot, not the quit decision.
+        projector.reconcile(statuses: [7: working, 8: blocked], panelByPane: [7: firstPanelID, 8: firstPanelID], workspace: workspace)
+        #expect(projector.hasWorkingPane)
+        projector.reconcile(statuses: [8: blocked], panelByPane: [8: firstPanelID], workspace: workspace)
+        #expect(!projector.hasWorkingPane)
     }
 }

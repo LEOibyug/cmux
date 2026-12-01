@@ -3282,10 +3282,15 @@ class GhosttyApp {
                       let callbackContext,
                       let terminalSurface,
                       terminalSurface.isActiveRuntimeCallbackContext(callbackContext),
-                      let tabId = callbackContext.tabId,
-                      let tabManager = AppDelegate.shared?.tabManagerFor(tabId: tabId) ?? AppDelegate.shared?.tabManager,
-                      let workspace = tabManager.tabs.first(where: { $0.id == tabId }) else { return }
-                workspace.applyProgramStatus(report, panelId: callbackContext.surfaceId)
+                      let tabId = callbackContext.tabId else { return }
+                let surfaceId = callbackContext.surfaceId
+                let manager = AppDelegate.shared?.tabManagerFor(tabId: tabId) ?? AppDelegate.shared?.tabManager
+                if let workspace = manager?.workspacesById[tabId], workspace.panels[surfaceId] != nil {
+                    workspace.applyProgramStatus(report, panelId: surfaceId)
+                } else if let dock = DockSplitStore.liveStore(containingPanel: surfaceId),
+                          let panelId = dock.panelID(forTerminalLinkSourceID: surfaceId) {
+                    dock.applyProgramStatus(report, panelId: panelId)
+                }
             }
             return true
         case GHOSTTY_ACTION_GOTO_SPLIT:

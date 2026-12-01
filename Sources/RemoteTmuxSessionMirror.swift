@@ -529,6 +529,8 @@ final class RemoteTmuxSessionMirror: RemoteTmuxControlPaneMutationOwner {
         mirror.updatePaneTitle(paneId)
     }
 
+    var hasWorkingAgentPane: Bool { agentStatusProjector.hasWorkingPane }
+
     private func refreshAgentStatus() {
         guard let workspace else { return }
         agentStatusProjector.reconcile(

@@ -430,13 +430,15 @@ For tiling window managers such as AeroSpace or yabai, match on the stable token
 
 ## `app.confirmQuit`
 
-Controls when cmux asks before quitting:
+If any conversation is working, cmux always asks before quitting. This applies to normal quit requests, including those from macOS, even if you previously chose not to be warned. Force Quit bypasses cmux, so it cannot show a confirmation.
+
+When no conversation is working, `app.confirmQuit` controls whether cmux asks:
 
 - `always`: show the quit confirmation on Cmd+Q or app quit.
 - `dirty-only`: show it only when a workspace has a terminal or panel that reports close confirmation is needed.
 - `never`: quit immediately.
 
-Default: `always` for stable, nightly, and RC builds. DEV builds always behave as `never`, regardless of the file setting, so tagged development builds can be replaced without a full-screen quit dialog.
+Default: `always` for stable, nightly, and RC builds. DEV builds use `never` regardless of the file setting, but still ask if a conversation is working.
 
 The older boolean `app.warnBeforeQuit` still works as a fallback when `app.confirmQuit` is not set. `true` maps to `always`; `false` maps to `never`.
 

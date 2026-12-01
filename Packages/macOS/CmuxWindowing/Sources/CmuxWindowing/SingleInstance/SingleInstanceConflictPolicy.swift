@@ -17,12 +17,10 @@ public struct SingleInstanceConflictPolicy: Sendable {
         case yieldToExisting
     }
 
-    /// Environment variable that restores the replace-anything behavior for a
-    /// deliberate swap, e.g. `CMUX_ALLOW_REPLACING_RUNNING_CMUX=1`.
+    /// Requests a graceful handoff from the running instance for a deliberate swap.
     public static let allowReplacingEnvironmentKey = "CMUX_ALLOW_REPLACING_RUNNING_CMUX"
 
-    /// Seconds a replaced instance gets to quit (and save its session)
-    /// before it is force-terminated.
+    /// How long a deliberate replacement waits before yielding to the session owner.
     public static let gracefulTerminationTimeout: TimeInterval = 10
 
     /// The launching process's environment (only the override key is read).

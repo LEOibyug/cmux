@@ -672,12 +672,7 @@ final class HostSettingsActions: SettingsHostActions {
     }
 
     func restartApp() {
-        let bundlePath = Bundle.main.bundlePath
-        let task = Process()
-        task.launchPath = "/usr/bin/open"
-        task.arguments = ["-n", bundlePath]
-        try? task.run()
-        NSApp.terminate(nil)
+        AppDelegate.shared?.requestApplicationRestart()
     }
 
     func socketControlConfigurationDidChange() {

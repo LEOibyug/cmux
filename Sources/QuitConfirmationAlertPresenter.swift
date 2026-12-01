@@ -13,6 +13,7 @@ final class QuitConfirmationAlertPresenter: NSObject, NSWindowDelegate {
 
     init(
         alert: NSAlert? = nil,
+        hasWorkingConversations: Bool = false,
         presentingWindowProvider: (() -> NSWindow?)? = nil,
         completion: @escaping Completion
     ) {
@@ -22,6 +23,19 @@ final class QuitConfirmationAlertPresenter: NSObject, NSWindowDelegate {
         }
         self.completion = completion
         super.init()
+        if hasWorkingConversations {
+            self.alert.informativeText = String(
+                localized: "dialog.quitCmux.workingMessage",
+                defaultValue: "One or more conversations are still working. Quitting will close all windows and workspaces and may interrupt those conversations."
+            )
+            self.alert.showsSuppressionButton = false
+            let buttons = self.alert.buttons
+            buttons[0].keyEquivalent = ""
+            let cancel = buttons[1]
+            self.alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
+            self.alert.window.initialFirstResponder = cancel
+            cancel.keyEquivalent = "\u{1b}"
+        }
     }
 
     func joinCancellationAction(_ action: @escaping () -> Void) {
@@ -162,16 +176,6 @@ extension AppDelegate {
                 terminate()
             }
         }
-    }
-
-    static func pendingTerminateReply(
-        isAwaitingTerminateCleanup: Bool,
-        hasActiveQuitConfirmation: Bool,
-        activeQuitConfirmationOwnsTerminateRequest: Bool
-    ) -> NSApplication.TerminateReply? {
-        if isAwaitingTerminateCleanup { return .terminateLater }
-        guard hasActiveQuitConfirmation else { return nil }
-        return activeQuitConfirmationOwnsTerminateRequest ? .terminateLater : .terminateCancel
     }
 
     func hasQuitConfirmationDirtyWorkspaces() -> Bool {

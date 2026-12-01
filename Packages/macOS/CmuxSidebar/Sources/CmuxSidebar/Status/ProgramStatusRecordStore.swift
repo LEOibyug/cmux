@@ -190,6 +190,11 @@ public struct ProgramStatusRecordStore: Equatable, Sendable {
         storage.values.sorted { $0.id < $1.id }
     }
 
+    /// Tests raw records without sorting them for presentation or reducing to one winner.
+    public func containsRecord(where predicate: (ProgramStatusRecord) -> Bool) -> Bool {
+        storage.values.contains(where: predicate)
+    }
+
     /// Applies one report, replacing the addressed record completely.
     public mutating func apply(_ report: ProgramStatusReport) {
         if report.event == .promptStart {

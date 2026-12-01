@@ -138,7 +138,7 @@ struct SidebarWorkspaceSnapshotFactory {
         // The workspace projection already coalesces native and hook reports.
         for entry in workspace.sidebarStatusEntriesInDisplayOrder() {
             let presentation = AgentStatusPresentation(entry: entry)
-            if presentation?.state == .running || presentation?.state == .waiting {
+            if presentation?.hasActiveWork == true {
                 runningReportCount += 1
             }
             guard collectsStatusRows else { continue }

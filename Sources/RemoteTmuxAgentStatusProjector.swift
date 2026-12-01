@@ -7,11 +7,14 @@ import Foundation
 final class RemoteTmuxAgentStatusProjector {
     private var lifecycleKeysByPanel: [UUID: Set<String>] = [:]
     private var statusKeys: Set<String> = []
+    private(set) var hasWorkingPane = false
 
     func reconcile(statuses: [Int: RemoteTmuxAgentStatus], panelByPane: [Int: UUID], workspace: Workspace) {
         var byPanel: [UUID: [RemoteAgentSidebarStatus]] = [:]
+        hasWorkingPane = false
         for (pane, status) in statuses {
             guard let panel = panelByPane[pane], workspace.panels[panel] != nil else { continue }
+            if status.state == .working { hasWorkingPane = true }
             byPanel[panel, default: []].append(status.sidebarStatus)
         }
         var nextKeys: [UUID: Set<String>] = [:]

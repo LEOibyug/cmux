@@ -80,7 +80,7 @@ struct GhosttyHostActionHandler {
             ghostty.openConfigurationInTextEdit()
             return true
         case .quit:
-            Task { @MainActor in NSApp.terminate(nil) }
+            AppDelegate.requestApplicationTermination()
             return true
         case .unsupported:
             return false

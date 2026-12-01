@@ -325,3 +325,13 @@ extension Workspace {
         )
     }
 }
+
+extension DockSplitStore {
+    /// The Dock owns reports while a terminal is docked, even if it was born
+    /// there and has no detached transfer. A later move carries the latest state.
+    func applyProgramStatus(_ report: ProgramStatusReport, panelId: UUID) {
+        guard panels[panelId] != nil else { return }
+        if (report.event == .promptStart || report.state == .clear), programStatusStoresByPanelId[panelId] == nil { return }
+        programStatusStoresByPanelId[panelId, default: ProgramStatusRecordStore()].apply(report)
+    }
+}
