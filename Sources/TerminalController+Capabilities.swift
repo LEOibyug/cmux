@@ -199,6 +199,7 @@ extension TerminalController {
             "surface.report_shell_state",
             "surface.ports_kick",
             "surface.read_text",
+            "surface.math.prepare",
             "surface.input_state",
             "surface.wait_text_change",
             "surface.read_selection",

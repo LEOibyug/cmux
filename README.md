@@ -12,6 +12,12 @@
 
 任一窗口的对话仍在工作时，退出 cmux 会要求确认，默认取消；即使设置了不提醒也一样。等待输入、已完成或空闲的对话不触发这项保护。macOS 强制退出无法拦截。
 
+### OMP 对话中的公式
+
+在 cmux 窗格里，OMP 助手回复中的行内 `$…$` 和独立 `$$…$$` 公式由 cmux 在原位置排版；也支持 `\(…\)`、`\[…\]`。公式闭合后即可显示，不占用 OMP 的终端图片名额。Shell 输出、代码和会话文件不改写；恢复 OMP 对话时从原始 LaTeX 重新排版。
+
+使用原版 OMP 19 的文本渲染扩展接口。运行 `cmux hooks omp install --yes`，并确保 `omp config get extensionRenderers.assistantText` 为 `true`（可用 `omp config set extensionRenderers.assistantText true` 开启）。在新版 cmux 的终端里启动或恢复 OMP；无需安装 OMP 分叉版或联网下载字体。
+
 ### 终端图片双击预览
 
 左键双击终端中实际显示的图片，在当前工作区右侧打开原生图片预览，支持适配、缩放、像素 1:1 和拖动查看。可用于 OMP 的 PDF 页面、工具图片和公式图块，也支持仍保有数据的历史图片。

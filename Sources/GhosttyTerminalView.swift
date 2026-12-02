@@ -867,6 +867,14 @@ class GhosttyApp {
                }) {
                 representations.append(.init(mimeType: "text/plain", string: fallback))
             }
+            // Copy-on-select runs synchronously inside the AppKit pointer event.
+            // Do not interpret markers in unsolicited OSC 52 clipboard writes.
+            if callbackContext.hasPointerSelectionCopyIntent {
+                let original = representations
+                representations = MainActor.assumeIsolated {
+                    callbackContext.surfaceView?.mathClipboardRepresentations(original) ?? original
+                }
+            }
             GhosttySurfaceScrollView.writeClipboard(representations, to: location, from: callbackContext)
         }
         runtimeConfig.close_surface_cb = { userdata, needsConfirmClose in
@@ -3867,6 +3875,8 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     }
 
     weak var terminalSurface: TerminalSurface?
+    private var mathPresentation: TerminalMathPresentation?
+    private var mathWindowVisible = false
     /// View-scoped ingress keeps title churn independent across terminal surfaces.
     fileprivate let titleUpdateIngress = GhosttyTitleUpdateIngress()
     /// Retained independently because the weak surface can clear before view teardown.
@@ -4011,6 +4021,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         isAuthoritativeWheelResponse: Bool = false
     ) {
         scrollbar = value
+        mathPresentation?.invalidateGrid()
         if keyboardCopyModeActive, let surface {
             reconcileKeyboardCopyModeViewport(surface: surface)
         }
@@ -4112,6 +4123,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
                 name: .ghosttyDidRenderFrame,
                 object: self
             )
+            mathPresentation?.renderedFrame()
         }
     }
 
@@ -4298,7 +4310,9 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     // queue a redraw when they become visible again.
     fileprivate var isVisibleInUI: Bool { visibleInUI }
     fileprivate func setVisibleInUI(_ visible: Bool) {
+        let visibilityChanged = visibleInUI != visible
         visibleInUI = visible
+        if visibilityChanged { reconcileMathPresentation() }
         if !visible { terminalPointerGesture.cancel() }
     }
 
@@ -4358,9 +4372,32 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         layer?.masksToBounds = true
         setupKeyboardCopyModeCursorOverlay()
         addSubview(predictionOverlayView, positioned: .above, relativeTo: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(mathChanged(_:)), name: .cmuxTerminalMathDidChange, object: nil)
         installEventMonitor()
         updateTrackingAreas()
         registerForDraggedTypes(Array(Self.dropTypes))
+    }
+
+    @objc private func mathChanged(_ note: Notification) {
+        guard let id = note.object as? UUID, id == terminalSurface?.id else { return }
+        reconcileMathPresentation()
+        mathPresentation?.invalidateGrid()
+    }
+
+    private func reconcileMathPresentation() {
+        guard isVisibleInUI, mathWindowVisible, window != nil, let terminalSurface,
+              terminalSurface.surface != nil, TerminalMathStore.shared.hasFormulas(surfaceID: terminalSurface.id) else {
+            stopMathPresentation()
+            return
+        }
+        if mathPresentation == nil {
+            mathPresentation = TerminalMathPresentation(host: self, surfaceID: terminalSurface.id)
+        }
+    }
+
+    func stopMathPresentation() {
+        mathPresentation?.stop()
+        mathPresentation = nil
     }
 
     /// Feeds the prediction engine the byte this key puts on the PTY.
@@ -4926,6 +4963,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         let currentMouseSurfaceIdentity = currentGhosttyMouseSurfaceIdentity
         let nextMouseSurfaceIdentity = ghosttyMouseSurfaceIdentity(for: surface)
         if !isSameSurface {
+            stopMathPresentation()
             if pendingKeyActionCount > 0,
                (pendingExplicitKeyDownSurface !== surface
                 || pendingExplicitKeyDownSurfaceID != surface.id) {
@@ -4961,6 +4999,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         }
         applySurfaceBackground()
         applySurfaceColorScheme(force: !isSameSurface || !isAlreadyAttached)
+        if !isSameSurface || !isAlreadyAttached { reconcileMathPresentation() }
         synchronizeGhosttyMouseSurfaceIdentity()
     }
 
@@ -5313,6 +5352,10 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window == nil {
+            mathWindowVisible = false
+            stopMathPresentation()
+        }
         if let windowObserver {
             NotificationCenter.default.removeObserver(windowObserver)
             self.windowObserver = nil
@@ -5470,6 +5513,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         // that AppKit lays out directly publishes its own bounds.
         _ = commitOwnBounds()
         syncKeyboardCopyModeCursorOverlay()
+        mathPresentation?.invalidateGrid()
         invalidateTextInputCoordinates()
         terminalSurface?.hostedView.scheduleSuppressedFirstResponderFocusReapplyIfReady(
             reason: "becomeFirstResponder.hiddenOrTiny.layout"
@@ -5871,6 +5915,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     }
 
     func runtimeSurfaceDidBecomeReady() {
+        reconcileMathPresentation()
         if let surfaceID = terminalSurface?.id {
             TerminalPredictionCenter.shared.register(
                 surfaceID: surfaceID,
@@ -6166,14 +6211,8 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             return false
         }
 
-        GhosttyApp.terminalPasteboard.writeString(
-            joinedCopyText(
-                selectedText,
-                surface: surface,
-                joiningEnabled: !copySelectionMayBeRectangular
-            ),
-            to: GHOSTTY_CLIPBOARD_STANDARD
-        )
+        let joined = joinedCopyText(selectedText, surface: surface, joiningEnabled: !copySelectionMayBeRectangular)
+        GhosttyApp.terminalPasteboard.writeString(mathCopyText(joined) ?? joined, to: GHOSTTY_CLIPBOARD_STANDARD)
         return true
     }
 
@@ -6249,15 +6288,15 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         surface: ghostty_surface_t,
         joiningEnabled: Bool
     ) -> [TerminalClipboardRepresentation] {
-        guard joiningEnabled,
-              let plainIndex = representations.firstIndex(where: { isPlainTextClipboardRepresentation($0) }) else {
+        guard let plainIndex = representations.firstIndex(where: { isPlainTextClipboardRepresentation($0) }) else {
             return representations
         }
         let joined = joinedCopyText(
             representations[plainIndex].string,
             surface: surface,
-            joiningEnabled: true
+            joiningEnabled: joiningEnabled
         )
+        if let math = mathCopyText(joined) { return [.init(mimeType: "text/plain", string: math)] }
         guard joined != representations[plainIndex].string else { return representations }
         return representations.map { representation in
             guard self.isPlainTextClipboardRepresentation(representation) else { return representation }
@@ -6266,6 +6305,31 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
                 string: joined
             )
         }
+    }
+
+    fileprivate func mathClipboardRepresentations(_ values: [TerminalClipboardRepresentation]) -> [TerminalClipboardRepresentation] {
+        // Called inside Ghostty's native mouse dispatch. Never read the grid or
+        // selection here: the native callback can still hold its renderer lock.
+        guard let terminalSurface, let decoder = TerminalMathStore.shared.sourceDecoder(for: terminalSurface),
+              let plain = values.first(where: { isPlainTextClipboardRepresentation($0) }) else { return values }
+        let math = decoder(plain.string)
+        guard math != plain.string else { return values }
+        // Rich destinations would prefer the native HTML containing invisible cells.
+        return [.init(mimeType: "text/plain", string: math)]
+    }
+
+    private func mathCopyText(_ text: String) -> String? {
+        guard let terminalSurface, let decoder = TerminalMathStore.shared.sourceDecoder(for: terminalSurface),
+              text.unicodeScalars.contains(TerminalMathMarker.blank) else { return nil }
+        var marked = text
+        if text.unicodeScalars.first == TerminalMathMarker.blank,
+           TerminalMathMarker.read(text.unicodeScalars, at: text.startIndex) == nil,
+           let mathPresentation, let selection = readSelectionSnapshot() {
+            mathPresentation.refresh()
+            if let prefix = mathPresentation.prefixForPartialSelection(selection, text: text) { marked = prefix + text }
+        }
+        let decoded = decoder(marked)
+        return decoded == marked ? nil : decoded
     }
 
     private func isPlainTextClipboardRepresentation(
@@ -9681,6 +9745,11 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         }
     }
 
+    @objc private func copyMathSource(_ item: NSMenuItem) {
+        guard let source = item.representedObject as? String else { return }
+        GhosttyApp.terminalPasteboard.writeString(source, to: GHOSTTY_CLIPBOARD_STANDARD)
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         makeContextMenu(for: event, sendsTerminalPointerEvent: true)
     }
@@ -9729,6 +9798,15 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         }
 
         let menu = NSMenu()
+        if sendsTerminalPointerEvent, let mathPresentation, let terminalSurface,
+           let decode = TerminalMathStore.shared.sourceDecoder(for: terminalSurface) {
+            mathPresentation.refresh()
+            if let marker = mathPresentation.anchor(at: convert(event.locationInWindow, from: nil)) {
+                let item = menu.addItem(withTitle: String(localized: "terminal.math.copySource", defaultValue: "Copy LaTeX Source"), action: #selector(copyMathSource(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = decode(marker)
+            }
+        }
         // First, the way Safari and Terminal.app order a link menu: what the
         // pointer is on outranks what the pane can do.
         addLinkContextMenuItems(
@@ -10204,16 +10282,19 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         if occlusionVisible {
             Self.windowsThatReportedVisible.add(window)
         }
-        terminalSurface?.setRendererWindowVisible(
-            TerminalRendererWindowVisibility(
-                occlusionVisible: occlusionVisible,
-                windowHasReportedVisible: Self.windowsThatReportedVisible.contains(window),
-                isWindowVisible: window.isVisible,
-                isMiniaturized: window.isMiniaturized,
-                isOnActiveSpace: window.isOnActiveSpace,
-                isKeyWindow: window.isKeyWindow
-            ).isVisible
-        )
+        let visible = TerminalRendererWindowVisibility(
+            occlusionVisible: occlusionVisible,
+            windowHasReportedVisible: Self.windowsThatReportedVisible.contains(window),
+            isWindowVisible: window.isVisible,
+            isMiniaturized: window.isMiniaturized,
+            isOnActiveSpace: window.isOnActiveSpace,
+            isKeyWindow: window.isKeyWindow
+        ).isVisible
+        terminalSurface?.setRendererWindowVisible(visible)
+        if mathWindowVisible != visible {
+            mathWindowVisible = visible
+            reconcileMathPresentation()
+        }
     }
 
     private func windowDidChangeScreen(_ notification: Notification) {

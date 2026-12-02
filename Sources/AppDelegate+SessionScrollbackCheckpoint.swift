@@ -281,8 +281,12 @@ enum TerminalScrollbackCheckpointExport {
         }
         guard let path = TerminalController.normalizedExportedScreenPath(exportedPath) else { return nil }
         let fileURL = URL(fileURLWithPath: path)
+        let decodeMath = TerminalMathStore.shared.sourceDecoder(for: terminal.surface)
         return SessionScrollbackCheckpointExport(
-            finish: { TerminalScrollbackCheckpointExport.read(fileURL: fileURL, lineLimit: lineLimit) },
+            finish: {
+                TerminalScrollbackCheckpointExport.read(fileURL: fileURL, lineLimit: lineLimit)
+                    .map { decodeMath?($0) ?? $0 }
+            },
             discard: { TerminalScrollbackCheckpointExport.remove(fileURL: fileURL) }
         )
     }

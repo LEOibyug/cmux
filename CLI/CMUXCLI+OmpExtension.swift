@@ -4,17 +4,18 @@ extension CMUXCLI {
     private static let ompExtensionMarker = "cmux-omp-session-extension-marker"
     private static let ompExtensionFilename = "cmux-omp-session.ts"
     private static let ompExtensionSource = #"""
-// cmux-omp-session-extension-marker v7
+// cmux-omp-session-extension-marker v8
 // Bridges OMP session lifecycle events into cmux's restorable session store.
 // Installed by `cmux hooks omp install` or `cmux hooks setup`.
 // DO NOT EDIT MANUALLY. cmux upgrades this file in place.
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import { pathToFileURL } from "node:url";
 import type { AgentEndEvent, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { Token } from "@oh-my-pi/pi-utils/marked";
 
 function firstString(...values: unknown[]): string | null {
   for (const value of values) {
@@ -353,6 +354,7 @@ interface CmuxOmpPaneOwnership {
   inputAPI?: ExtensionAPI;
   inputLoading?: Promise<void>;
   inputGeneration?: number;
+  closeMath?: () => void;
 }
 
 const cmuxOmpGlobals = globalThis as typeof globalThis & {
@@ -373,7 +375,274 @@ function isOwnerContext(ctx: ExtensionContext): boolean {
   return sessionId !== null && sessionId === paneOwnership().sessionId;
 }
 
-export default function cmuxOmpSessionExtension(api: ExtensionAPI) {
+interface MathSpan {
+  start: number;
+  end: number;
+  tex: string;
+  display: boolean;
+}
+
+// Use the Markdown lexer shipped in the running OMP binary. It already knows
+// the dollar/currency grammar, code spans, nested fences and incomplete math.
+// Its tokens have no source offsets. List markers, quote prefixes, CRLF/tab
+// normalization and emphasis drop no $ or backslash; count those marks in raw
+// token order to locate the delimiters in the *original*, unnormalized text.
+// GFM cells unescape \|, so exclude those pipes' escapes on both sides.
+function mathSpans(source: string, tokens: Token[]): MathSpan[] {
+  const marks = /\$|\\(?!\|)/g;
+  const offsets = Array.from(source.matchAll(marks), match => match.index);
+  const spans: MathSpan[] = [];
+  function visit(children: Token[], cursor: number, singleRow: boolean): void {
+    for (const token of children) {
+      const first = cursor;
+      marks.lastIndex = 0;
+      while (marks.test(token.raw)) cursor++;
+      if (cursor === first) continue;
+      if (token.type === "math") {
+        const raw = token.raw.trim();
+        const open = /^(\$\$?|\\[[(])/.exec(raw)?.[1];
+        if (!open || !token.text.trim()) continue; // Don't claim bare TeX environments.
+        const close = open === "\\(" ? "\\)" : open === "\\[" ? "\\]" : open;
+        const start = offsets[first];
+        const end = offsets[cursor - 1] + (close.startsWith("\\") ? 2 : 1);
+        if (raw.endsWith(close) && source.startsWith(open, start) && source.startsWith(close, end - close.length)) {
+          spans.push({ start, end, tex: token.text, display: token.display && !singleRow });
+        }
+      } else if (token.type === "list") {
+        visit(token.items, first, singleRow);
+      } else if (token.type === "table") {
+        // Hard breaks cannot live inside Markdown table cells.
+        visit([...token.header, ...token.rows.flat()].flatMap(cell => cell.tokens), first, true);
+      } else if ("tokens" in token && token.tokens && token.type !== "image") {
+        visit(token.tokens, first, singleRow || token.type === "heading");
+      }
+    }
+  }
+  visit(tokens, 0, false);
+  return spans;
+}
+
+// omp-math can precede us when loaded from a configured extension path. Its
+// MathJax fences do not carry TeX. Recover only its generated figures, by
+// matching the ordered display slots against an original message block. Never
+// replace authored SVG or unrelated transforms, including edits to nearby prose.
+function recoverMathFigures(drawn: string, originals: string[], scan: (text: string) => MathSpan[]): string {
+  if (!drawn.includes('\n\n```svg\n<svg xmlns="http://www.w3.org/2000/svg" width="') || originals.includes(drawn)) return drawn;
+  const figures = Array.from(drawn.matchAll(/\n\n```svg\n<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" width="\d+\.\d{3}" height="\d+\.\d{3}" viewBox="[-.\d\s]+" fill="currentColor">[\s\S]*?<\/svg>\n```\n\n/g));
+  if (!figures.length) return drawn;
+  const unchanged = scan(drawn).filter(span => span.display);
+  let candidate: string | undefined;
+  for (const source of originals) {
+    const slots = scan(source).filter(span => span.display);
+    const generated = figures.filter(match => !source.includes(match[0].trim()));
+    if (!generated.length || slots.length !== generated.length + unchanged.length) continue;
+    const ordered = [...generated.map(match => ({ start: match.index, end: match.index + match[0].length, tex: null })),
+      ...unchanged].sort((a, b) => a.start - b.start);
+    let from = 0, out = "", compatible = true;
+    for (const [index, seen] of ordered.entries()) {
+      const slot = slots[index];
+      if (seen.tex !== null) {
+        if (seen.tex !== slot.tex) { compatible = false; break; }
+      } else {
+        out += drawn.slice(from, seen.start) + source.slice(slot.start, slot.end);
+        from = seen.end;
+      }
+    }
+    if (!compatible) continue;
+    out += drawn.slice(from);
+    if (out === source) return source;
+    if (candidate !== undefined && out !== candidate) return drawn; // Ambiguous tool-call segment.
+    candidate = out;
+  }
+  return candidate ?? drawn;
+}
+
+interface MathBox { id: number; columns: number; rows: number }
+
+function mathRows(box: MathBox): string[] {
+  const field = (value: number, digits: number) => Array.from(value.toString(16).padStart(digits, "0"),
+    c => String.fromCodePoint(0xe0100 + parseInt(c, 16))).join("");
+  const head = "\u2800" + field(box.id, 8);
+  const tail = "\u2800".repeat(box.columns - 1);
+  return Array.from({ length: box.rows }, (_, row) => head + field(row, 2) + tail);
+}
+
+async function installMathRenderer(api: ExtensionAPI) {
+  const surface = process.env.CMUX_SURFACE_ID;
+  if (process.env.CMUX_INLINE_MATH !== "1" || process.env.CMUX_OMP_HOOKS_DISABLED === "1" || !surface ||
+      !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(surface) || typeof api.registerAssistantTextRenderer !== "function") return;
+  const [{ lexDocument }, { wrapTextWithAnsi }] = await Promise.all([
+    import("@oh-my-pi/pi-tui/components/markdown"), import("@oh-my-pi/pi-tui/utils")
+  ]);
+  const cmux = process.env.CMUX_OMP_CMUX_BIN || process.env.CMUX_BUNDLED_CLI_PATH || "cmux";
+  let context: ExtensionContext | undefined;
+  let session: string | null = null;
+  let disposed = false;
+  let active = 0;
+  let width = process.stdout.columns;
+  let abort = new AbortController();
+  const timestamps = new Set<number>();
+  const redraw = new Set<number>();
+  let frame: ReturnType<typeof setImmediate> | undefined;
+  const invalidate = (ids: Iterable<number>) => {
+    for (const id of ids) redraw.add(id);
+    if (frame || !context || !redraw.size) return;
+    frame = setImmediate(() => {
+      frame = undefined;
+      for (const id of redraw) context?.ui.rerenderMessage(id);
+      redraw.clear();
+    });
+  };
+  interface Job {
+    params: { surface_id: string; tex: string; display: boolean; max_columns: number };
+    waiting?: Set<number>;
+    rows?: string[];
+  }
+  const cache = new Map<string, Job>();
+  const queue = new Set<Job>();
+  function pump(): void {
+    while (active < 3 && queue.size) {
+      const job = queue.values().next().value!;
+      queue.delete(job);
+      active++;
+      const signal = abort.signal;
+      const finish = (error: unknown, stdout: string) => {
+        try {
+          if (!error && !signal.aborted) {
+            const box = JSON.parse(stdout) as MathBox;
+            if (Number.isInteger(box.id) && box.id > 0 && box.id <= 0xffffffff &&
+                Number.isInteger(box.columns) && box.columns >= 1 && box.columns <= job.params.max_columns &&
+                Number.isInteger(box.rows) && box.rows >= 1 && box.rows <= (job.params.display ? 256 : 1)) {
+              job.rows = mathRows(box);
+            }
+          }
+        } catch (_) { /* Malformed/unavailable host: keep stock Markdown. */ }
+        if (!signal.aborted) invalidate(job.waiting!);
+        job.waiting = undefined;
+        active--;
+        pump();
+      };
+      try {
+        execFile(cmux, ["rpc", "surface.math.prepare", JSON.stringify(job.params)],
+          { encoding: "utf8", timeout: 10000, maxBuffer: 16384, signal }, finish);
+      } catch (error) { finish(error, ""); }
+    }
+  }
+  const reset = () => {
+    queue.clear();
+    cache.clear();
+    abort.abort();
+    abort = new AbortController();
+  };
+  const resize = () => {
+    if (width === process.stdout.columns) return;
+    width = process.stdout.columns;
+    reset();
+    invalidate(timestamps);
+  };
+  // A batch of formula completions redraws the same unchanged Markdown block.
+  let parsed: { source: string; spans: MathSpan[] } | undefined;
+  const scan = (source: string) => {
+    if (parsed?.source !== source) parsed = { source, spans: mathSpans(source, lexDocument(source)) };
+    return parsed.spans;
+  };
+  api.registerAssistantTextRenderer(({ text: drawn, message }) => {
+    if (disposed) return;
+    const text = drawn.includes("```svg") ? recoverMathFigures(drawn, message.content.flatMap(block =>
+      block.type === "text" ? [block.text] : []), scan) : drawn;
+    if (!/\$|\\[[(]/.test(text)) return;
+    const spans = scan(text);
+    if (!spans.length) return;
+    timestamps.add(message.timestamp);
+    if (!width) return;
+    let from = 0, result = "";
+    for (const { start, end, tex, display } of spans) {
+      const line = text.slice(text.lastIndexOf("\n", start - 1) + 1, start);
+      // Continue the same list/quote on subsequent display rows. Retain the
+      // original marker on the first row; do not create another Markdown item.
+      const lead = /^(?:(?:[ \t]*>[ \t]?)|(?:[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+)|[ \t]+)*/.exec(line)![0];
+      const indent = lead.replace(/[-+*]|\d{1,9}[.)]/g, marker => " ".repeat(marker.length));
+      const columns = Math.max(1, width - 2 - indent.replaceAll("\t", "    ").length);
+      const key = JSON.stringify([tex, display, columns]);
+      let job = cache.get(key);
+      if (!job) {
+        job = { params: { surface_id: surface, tex, display, max_columns: columns }, waiting: new Set() };
+        cache.set(key, job);
+        queue.add(job);
+      }
+      job.waiting?.add(message.timestamp);
+      if (!job.rows) {
+        if (display && job.waiting) {
+          // Native extensions run before package plugins. Until cmux replies,
+          // let OMP draw its text math, not a downstream SVG/image-budget card.
+          result += text.slice(from, start) + "\\(" + text.slice(start + 2, end - 2) + "\\)";
+          from = end;
+        }
+        continue;
+      }
+      const br = "  \n" + indent;
+      result += text.slice(from, start);
+      if (display && lead !== line) result += br;
+      if (!display && line && !/\s$/.test(line)) {
+        // OMP wraps an overlong unspaced word *through* its graphemes. Keep
+        // an attached formula whole without adding spaces to normal prose.
+        let boundary = result.length;
+        while (boundary && !/\s/.test(result[boundary - 1])) boundary--;
+        const row = job.rows[0];
+        if (!wrapTextWithAnsi(result.slice(boundary) + row, columns).some(part => part.includes(row))) result += br;
+      }
+      result += job.rows.join(br);
+      if (display && /^[^\S\r\n]*\S/.test(text.slice(end))) result += br;
+      from = end;
+    }
+    // The first restored transcript can precede session_start: queue it but
+    // don't send requests until this session has actually acquired the UI.
+    if (context) pump();
+    return from ? result + text.slice(from) : text !== drawn ? text : undefined;
+  });
+  const bind = (_event: unknown, ctx: ExtensionContext) => {
+    if (disposed || ctx.mode !== "tui" || !ctx.hasUI || !isOwnerContext(ctx) || isNestedArtifactSession(ctx)) return;
+    const next = contextSessionId(ctx);
+    if (context && next !== session) {
+      reset();
+      parsed = undefined;
+      redraw.clear();
+      // The switched-to transcript may already have asked this renderer for its output.
+      const keep = new Set(ctx.sessionManager.getBranch().flatMap(entry =>
+        entry.type === "message" && entry.message.role === "assistant" ? [entry.message.timestamp] : []));
+      for (const timestamp of timestamps) if (!keep.has(timestamp)) timestamps.delete(timestamp);
+    }
+    if (!context) {
+      const owner = paneOwnership();
+      owner.closeMath?.(); // A hot-reloaded factory supersedes the old resize listener and pending RPCs.
+      owner.closeMath = close;
+      process.stdout.on("resize", resize);
+    }
+    if (width !== process.stdout.columns) reset();
+    context = ctx;
+    session = next;
+    width = process.stdout.columns;
+    invalidate(timestamps);
+  };
+  // Registered after the lifecycle hooks below, which claim or transfer the pane first.
+  api.on("session_start", bind);
+  api.on("session_switch", bind);
+  api.on("session_branch", bind);
+  function close() {
+    disposed = true;
+    process.stdout.off("resize", resize);
+    if (frame) clearImmediate(frame);
+    context = undefined;
+    parsed = undefined;
+    reset();
+    redraw.clear();
+    timestamps.clear();
+    if (paneOwnership().closeMath === close) paneOwnership().closeMath = undefined;
+  }
+  api.on("session_shutdown", close);
+}
+
+export default async function cmuxOmpSessionExtension(api: ExtensionAPI) {
   const ensureInput = async (ctx: ExtensionContext) => {
     if (!isOwnerContext(ctx) || isNestedArtifactSession(ctx) || process.env.CMUX_OMP_HOOKS_DISABLED === "1") return;
     const owner = paneOwnership();
@@ -485,6 +754,7 @@ export default function cmuxOmpSessionExtension(api: ExtensionAPI) {
     paneOwnership().inputAPI = undefined;
     await awaitHookQueueDrain();
   });
+  await installMathRenderer(api);
 }
 """#
 

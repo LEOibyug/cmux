@@ -5024,7 +5024,8 @@ class TerminalController {
     nonisolated static func terminalTextPayload(
         from snapshot: TerminalTextRawSnapshot,
         includeScrollback: Bool,
-        lineLimit: Int?
+        lineLimit: Int?,
+        decodeMath: TerminalMathStore.SourceDecoder? = nil
     ) -> Result<TerminalTextPayload, TerminalTextPayloadError> {
         let output: String
         if includeScrollback {
@@ -5066,8 +5067,9 @@ class TerminalController {
             output = viewport
         }
 
-        let base64 = output.data(using: .utf8)?.base64EncodedString() ?? ""
-        return .success(TerminalTextPayload(text: output, base64: base64))
+        let text = decodeMath?(output) ?? output
+        let base64 = text.data(using: .utf8)?.base64EncodedString() ?? ""
+        return .success(TerminalTextPayload(text: text, base64: base64))
     }
 
     nonisolated private static func terminalTextCandidateScore(_ text: String) -> (lines: Int, bytes: Int) {
@@ -5085,6 +5087,7 @@ class TerminalController {
 
     private struct ReadTextCapture {
         let rawSnapshot: TerminalTextRawSnapshot
+        let decodeMath: TerminalMathStore.SourceDecoder?
         let workspaceID: UUID
         let surfaceID: UUID
         let windowID: UUID?
@@ -5376,6 +5379,7 @@ class TerminalController {
             // parity with the legacy build.
             return .captured(ReadTextCapture(
                 rawSnapshot: rawSnapshot,
+                decodeMath: TerminalMathStore.shared.sourceDecoder(for: terminalSurface),
                 workspaceID: workspaceID,
                 surfaceID: surfaceId,
                 windowID: windowID,
@@ -5400,7 +5404,8 @@ class TerminalController {
             switch Self.terminalTextPayload(
                 from: capture.rawSnapshot,
                 includeScrollback: includeScrollback,
-                lineLimit: lineLimit
+                lineLimit: lineLimit,
+                decodeMath: capture.decodeMath
             ) {
             case .success(let payload):
                 return .ok([
@@ -5534,7 +5539,8 @@ class TerminalController {
         lineLimit: Int? = nil,
         allowVTExport: Bool = true
     ) -> String? {
-        guard terminalPanel != nil || terminalTarget != nil else { return nil }
+        guard let surface = terminalPanel?.surface ?? terminalTarget?.surface else { return nil }
+        let decodeMath = TerminalMathStore.shared.sourceDecoder(for: surface)
         if includeScrollback,
            allowVTExport,
            let vtOutput = readTerminalTextFromVTExportForSnapshot(
@@ -5542,7 +5548,7 @@ class TerminalController {
                terminalTarget: terminalTarget,
                lineLimit: lineLimit
            ) {
-            return vtOutput
+            return decodeMath?(vtOutput) ?? vtOutput
         }
 
         return readPlainTerminalTextForSnapshot(
@@ -5550,7 +5556,7 @@ class TerminalController {
             terminalTarget: terminalTarget,
             includeScrollback: includeScrollback,
             lineLimit: lineLimit
-        )
+        ).map { decodeMath?($0) ?? $0 }
     }
 
     func readTerminalTextForHibernationFingerprint(

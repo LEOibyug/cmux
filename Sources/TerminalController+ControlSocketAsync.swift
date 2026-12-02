@@ -189,6 +189,10 @@ extension TerminalController {
                         authorizedRequest
                     )
                 }
+                if authorizedRequest.method == "surface.math.prepare" {
+                    let result = await TerminalMathStore.shared.prepare(authorizedRequest)
+                    return Self.v2Encoder.response(id: authorizedRequest.id, result)
+                }
                 if authorizedRequest.method == "surface.sync_codex_native_title" {
                     return try await self.v2MainAsync {
                         self.v2Result(

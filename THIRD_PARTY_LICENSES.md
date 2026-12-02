@@ -4,6 +4,16 @@ cmux includes the following third-party software:
 
 ---
 
+## MathJax (terminal formulas)
+
+- **License:** Apache License 2.0
+- **Copyright:** © 2018–2022 The MathJax Consortium
+- **Source:** https://github.com/mathjax/MathJax/releases/tag/3.2.2
+
+The bundled TeX-to-SVG renderer and its license are in `Resources/terminal-math/`.
+
+---
+
 ## Lobe Icons (selected agent marks)
 
 - **License:** MIT License
