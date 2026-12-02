@@ -4,7 +4,7 @@ extension CMUXCLI {
     private static let ompExtensionMarker = "cmux-omp-session-extension-marker"
     private static let ompExtensionFilename = "cmux-omp-session.ts"
     private static let ompExtensionSource = #"""
-// cmux-omp-session-extension-marker v9
+// cmux-omp-session-extension-marker v10
 // Bridges OMP session lifecycle events into cmux's restorable session store.
 // Installed by `cmux hooks omp install` or `cmux hooks setup`.
 // DO NOT EDIT MANUALLY. cmux upgrades this file in place.
@@ -479,14 +479,15 @@ const kittyDiacritics =
   "\u2DFB\u2DFC\u2DFD\u2DFE\u2DFF\uA66F\uA67C\uA67D\uA6F0\uA6F1\uA8E0\uA8E1\uA8E2\uA8E3\uA8E4\uA8E5";
 
 function mathRows(box: MathBox): string[] {
-  // OMP owns all SGR (including for links and quotes). cmux Ghostty reads
-  // the full ID from these eight VSs instead of borrowing the prose color.
+  // This is a text-width reservation, not an OMP image row. A Kitty base
+  // character here would disable Markdown wrapping for *all* adjoining prose.
+  // Ghostty promotes the complete formula grapheme on PTY ingress.
   const id = Array.from(box.id.toString(16).padStart(8, "0"),
     digit => String.fromCodePoint(0xe0100 + parseInt(digit, 16))).join("");
   const suffix = kittyDiacritics[box.id >>> 24] + id;
   const columns = Array.from({ length: box.columns }, (_, col) => kittyDiacritics[col] + suffix);
   return Array.from({ length: box.rows }, (_, row) => {
-    const head = "\u{10eeee}" + kittyDiacritics[row];
+    const head = "\u2800" + kittyDiacritics[row];
     let line = "";
     for (const column of columns) line += head + column;
     return line;
@@ -495,7 +496,7 @@ function mathRows(box: MathBox): string[] {
 
 async function installMathRenderer(api: ExtensionAPI) {
   const surface = process.env.CMUX_SURFACE_ID;
-  if (process.env.CMUX_INLINE_MATH !== "2" || process.env.CMUX_OMP_HOOKS_DISABLED === "1" || !surface ||
+  if (process.env.CMUX_INLINE_MATH !== "3" || process.env.CMUX_OMP_HOOKS_DISABLED === "1" || !surface ||
       !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(surface) || typeof api.registerAssistantTextRenderer !== "function") return;
   const [{ lexDocument }, { wrapTextWithAnsi }] = await Promise.all([
     import("@oh-my-pi/pi-tui/components/markdown"), import("@oh-my-pi/pi-tui/utils")
@@ -520,7 +521,7 @@ async function installMathRenderer(api: ExtensionAPI) {
     });
   };
   interface Job {
-    params: { protocol_version: 2; surface_id: string; tex: string; display: boolean; max_columns: number };
+    params: { protocol_version: 3; surface_id: string; tex: string; display: boolean; max_columns: number };
     waiting?: Set<number>;
     rows?: string[];
   }
@@ -593,7 +594,7 @@ async function installMathRenderer(api: ExtensionAPI) {
       const key = JSON.stringify([tex, display, maxColumns]);
       let job = cache.get(key);
       if (!job) {
-        job = { params: { protocol_version: 2, surface_id: surface, tex, display, max_columns: maxColumns }, waiting: new Set() };
+        job = { params: { protocol_version: 3, surface_id: surface, tex, display, max_columns: maxColumns }, waiting: new Set() };
         cache.set(key, job);
         queue.add(job);
       }

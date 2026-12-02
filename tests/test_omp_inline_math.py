@@ -21,7 +21,11 @@ import sys
 import tempfile
 import termios
 import time
+import unicodedata
 import uuid
+
+
+MIXED = "抛硬币时$x$表示正面，不表示正态分布。" + "每次结果只有零和一，" * 5 + "$x$表示第几次正面，行末内容完整。"
 
 
 SOURCE = r"""Lead $x$ and \(x\)\(x\) end.
@@ -42,14 +46,14 @@ Legacy $z$ remains.
 $fenced$
 ~~~
 
-""" + "a" * 84 + "$w$.\n\nUnfinished $tail"
+""" + MIXED + "\n\n" + "a" * 84 + "$w$.\n\nUnfinished $tail"
 
 
 # Independent Kitty protocol values: diacritics 0, 1, 2 and 0x5a.
 MARKS = "\u0305\u030d\u030e"
-PLACEHOLDER = "\U0010eeee"
+PLACEHOLDER = "\u2800"
 IDS = {"x": 0x5a001234, "q": 0x5a003456, "d": 0x5a005678, "e": 0x5a006789, "w": 0x5a007ffe,
-       "z": 7}  # A v1 host's reply is not a v2 Kitty image.
+       "z": 7}  # Invalid host ID: keep the stock text fallback.
 
 
 def box_row(tex, row, narrow):
@@ -118,6 +122,32 @@ def check_layout(raw, narrow):
         return [(y, line.index(needle)) for y, line, _ in rows if needle in line]
 
     x = box_row("x", 0, narrow)
+    # Strip only our fixture's complete cell encodings. Any raw Kitty marker,
+    # clipped cell, lost character, or repeated continuation breaks the match.
+    marks = [x[i:i + 12] for i in range(0, len(x), 12)]
+    compact = []
+    for y, line, _ in rows:
+        for mark in marks:
+            line = line.replace(mark, "@")
+        compact.append((y, line.strip()))
+    expected = MIXED.replace("$x$", "@@@")
+    limit = 64 if narrow else 88
+    for i, (y, line) in enumerate(compact):
+        if not line.startswith("抛硬币时@@@"):
+            continue
+        paragraph = ""
+        for j, (actual_y, part) in enumerate(compact[i:]):
+            if actual_y != y + j or not expected.startswith(paragraph + part):
+                break
+            width = sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in part)
+            assert width <= limit, f"OMP emitted {width} cells in one {limit}-column row"
+            paragraph += part
+            if paragraph == expected:
+                break
+        if paragraph == expected:
+            break
+    else:
+        raise AssertionError("Incomplete wrapped Chinese paragraph or broken formula cells")
     for run in (f"Lead {x} and {x}{x} end.", f"Tinted {box_row('q', 0, narrow)} tail."):
         # The whole run, including the first word following the formula, must
         # retain its surrounding prose color. The quoted text is theme-colored.
@@ -134,7 +164,7 @@ def check_layout(raw, narrow):
     w = box_row("w", 0, narrow) + "."
     assert any(w in line and ("a" in line[:line.index(w)]) == bool(narrow) for _, line, _ in rows), "Wrong attached formula wrap"
     legacy = [line for _, line, _ in rows if "Legacy " in line and " remains." in line]
-    assert legacy and all("Legacy z remains." in line for line in legacy), "Non-v2 host reply displaced source"
+    assert legacy and all("Legacy z remains." in line for line in legacy), "Invalid host ID displaced source"
     for literal in ("literal $code$", "$5 and $20 or $30.", "$fenced$", "Unfinished $tail"):
         assert writes(literal), f"Protected text changed: {literal!r}"
 
@@ -214,8 +244,8 @@ if sys.argv[1:3] == ["rpc", "surface.math.prepare"]:
     env = dict(PATH=os.environ["PATH"], LANG="en_US.UTF-8", HOME=str(root), CFFIXED_USER_HOME=str(root), TMPDIR=str(root),
                TMP=str(root), TEMP=str(root), XDG_CACHE_HOME=str(root / "cache"),
                XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
-               BUN_RUNTIME_TRANSPILER_CACHE_PATH=str(root / "bun-cache"), TERM="xterm-256color",
-               COLORTERM="truecolor", OMP_AGENT_DIR=str(agent), CMUX_SURFACE_ID=surface, CMUX_INLINE_MATH="2",
+               BUN_RUNTIME_TRANSPILER_CACHE_PATH=str(root / "bun-cache"), TERM="xterm-ghostty", TERM_PROGRAM="ghostty",
+               COLORTERM="truecolor", OMP_AGENT_DIR=str(agent), CMUX_SURFACE_ID=surface, CMUX_INLINE_MATH="3",
                CMUX_OMP_CMUX_BIN=str(shim), REQUESTS=str(requests))
     subprocess.run([cli, "hooks", "omp", "install", "--yes"], env=env, cwd=root, check=True)
     when = "2026-01-01T00:00:00.000Z"
@@ -230,23 +260,22 @@ if sys.argv[1:3] == ["rpc", "surface.math.prepare"]:
         entries.append(dict(type="message", id=f"msg{index}", parentId="msg0" if index else None,
                             timestamp=when, message=message))
     session.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
-    with restored_omp(omp, session, dict(env, CMUX_INLINE_MATH="1")) as master:
+    with restored_omp(omp, session, dict(env, CMUX_INLINE_MATH="2")) as master:
         def check_fallback(raw):
             lines = [line for _, line, _ in painted_rows(raw)]
-            assert any("Lead x and xx end." in line for line in lines), "Missing stock v1 fallback"
-            assert PLACEHOLDER.encode() not in raw, "Unexpected Kitty image in a v1 pane"
-            assert not any(re.search("\u2800[\U000e0100-\U000e010f]", line) for line in lines), "Unexpected braille marker"
+            assert any("Lead x and xx end." in line for line in lines), "Missing older-host text fallback"
+            assert PLACEHOLDER.encode() not in raw, "Unexpected formula reservation on an older host"
         read_until(master, check_fallback)
         winsize(master, 64)
         read_until(master, check_fallback)
-    assert not requests.exists(), "A v1 pane must not prepare v2 images"
+    assert not requests.exists(), "An older host must not receive formula requests"
 
     with restored_omp(omp, session, env) as master:
         read_until(master, lambda raw: check_layout(raw, 0))
         winsize(master, 64)
         read_until(master, lambda raw: check_layout(raw, 1))
     calls = [json.loads(line) for line in requests.read_text().splitlines()]
-    assert all(call["surface_id"] == surface and call["protocol_version"] == 2 for call in calls), calls
+    assert all(call["surface_id"] == surface and call["protocol_version"] == 3 for call in calls), calls
     shapes = Counter((call["tex"].strip(), call["display"]) for call in calls)
     assert shapes == {(tex, tex in ("d", "e")): 2 for tex in IDS}, shapes
     for tex, display in shapes:
@@ -265,4 +294,4 @@ if __name__ == "__main__":
     base.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="omp-inline-math-", dir=base) as tmp:
         check(str(Path(args.omp).resolve()), str(Path(args.cli).resolve()), Path(tmp))
-    print("PASS: stock OMP rendered v2 Kitty geometry, preserved prose colors and source, and fell back on v1")
+    print("PASS: stock OMP wrapped complete CJK/formula paragraphs at 88 and 64 columns, preserved styles and source, and fell back on the older host")

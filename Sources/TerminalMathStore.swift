@@ -84,8 +84,8 @@ final class TerminalMathStore {
     }
 
     func prepare(_ request: ControlRequest) async -> ControlCallResult {
-        guard request.params["protocol_version"] == .int(2) else {
-            return .err(code: "unsupported_version", message: "Formula renderer protocol 2 required", data: nil)
+        guard request.params["protocol_version"] == .int(3) else {
+            return .err(code: "unsupported_version", message: "Formula renderer protocol 3 required", data: nil)
         }
         guard case .string(let rawID)? = request.params["surface_id"], let id = UUID(uuidString: rawID),
               case .string(let tex)? = request.params["tex"], !tex.isEmpty, tex.utf8.count <= 8192,
