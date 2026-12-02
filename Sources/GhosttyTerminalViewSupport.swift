@@ -191,7 +191,6 @@ extension GhosttySurfaceScrollView {
     /// The released runtime never reports echo back on, so clear the badge
     /// here; a replacement runtime starts with echo on.
     func terminalSurfaceRuntimeDidRelease() {
-        surfaceView.stopMathPresentation()
         setPasswordInputActive(false)
     }
 }

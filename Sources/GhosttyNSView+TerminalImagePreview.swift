@@ -17,7 +17,7 @@ extension GhosttyNSView {
             return false
         }
         var hit = ghostty_surface_image_hit_s()
-        guard ghostty_surface_image_at_point(surface, point.x, bounds.height - point.y, &hit) else {
+        guard ghostty_surface_image_at_point(surface, point.x, bounds.height - point.y, &hit), !hit.is_formula else {
             terminalImageLastClick = nil
             return false
         }

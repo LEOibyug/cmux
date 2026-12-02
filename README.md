@@ -16,6 +16,8 @@
 
 在 cmux 窗格里，OMP 助手回复中的行内 `$…$` 和独立 `$$…$$` 公式由 cmux 在原位置排版；也支持 `\(…\)`、`\[…\]`。公式闭合后即可显示，不占用 OMP 的终端图片名额。Shell 输出、代码和会话文件不改写；恢复 OMP 对话时从原始 LaTeX 重新排版。
 
+公式和正文由 Ghostty 在同一帧绘制，快速滚动、反向滚动和缩放时共用同一套网格坐标。选中公式复制得到 LaTeX 源码；对话过长达到窗格的公式缓存上限时，新公式保留为可读的 LaTeX，不会挤掉历史公式。
+
 使用原版 OMP 19 的文本渲染扩展接口。运行 `cmux hooks omp install --yes`，并确保 `omp config get extensionRenderers.assistantText` 为 `true`（可用 `omp config set extensionRenderers.assistantText true` 开启）。在新版 cmux 的终端里启动或恢复 OMP；无需安装 OMP 分叉版或联网下载字体。
 
 ### 终端图片双击预览

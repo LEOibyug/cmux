@@ -35,6 +35,40 @@ final class TerminalControllerTerminalTextTests: XCTestCase {
         XCTAssertEqual(payload.base64, Data("three\nfour\nfive".utf8).base64EncodedString())
     }
 
+    // A real wire-format cell for managed image 0x5A00002B. Coordinates passed below are
+    // scalar values from Kitty's public table, not constants supplied by the decoder.
+    private func mathCell(_ row: Unicode.Scalar, _ column: Unicode.Scalar) -> String {
+        "\u{10EEEE}\(row)\(column)\u{073A}\u{E0105}\u{E010A}\u{E0100}\u{E0100}\u{E0100}\u{E0100}\u{E0102}\u{E010B}"
+    }
+
+    func testMathTextKeepsRepeatedPlacementsAndRecoversPartialWrappedRows() {
+        let first = mathCell("\u{0305}", "\u{0305}"), second = mathCell("\u{0305}", "\u{030D}")
+        let nextRow = mathCell("\u{030D}", "\u{0305}"), last = mathCell("\u{030D}", "\u{030D}")
+        let block = first + second + "\n  " + nextRow + last
+        let foreign = "\u{10EEEE}\u{0305}\u{0305}"
+        for (input, expected) in [
+            ("…" + second + "\r\n" + nextRow + " tail", "…$$a+b$$ tail"),
+            (block + block + "\n" + block, "$$a+b$$$$a+b$$\n$$a+b$$"),
+            (last + "\n" + last, "$$a+b$$\n$$a+b$$"),
+            (first + "\n" + second + foreign, "$$a+b$$" + foreign),
+            (mathCell("\u{A8E5}", "\u{A8E5}"), "$$a+b$$"), // row and column 255
+        ] {
+            XCTAssertEqual(TerminalMathMarker.replacingAnchors(in: input) { id in
+                id == 0x5A00_002B ? ("a+b", true, 256) : nil
+            }, expected)
+        }
+    }
+
+    func testMathVTExportKeepsStyleAndControlPayloadsButNeverReplaysControlsFromTeX() {
+        let first = mathCell("\u{0305}", "\u{0305}"), second = mathCell("\u{0305}", "\u{030D}")
+        let osc = "\u{1B}]8;;https://example.test/" + first + "\u{1B}\\"
+        let reset = "\u{1B}[0m", style = "\u{1B}[38;2;70;80;90m"
+        let encoded = osc + style + first + reset + "\r\n  " + style + second + reset + " tail"
+        XCTAssertEqual(TerminalMathMarker.replacingAnchors(in: encoded) { _ in
+            ("a\r\nb\r\u{1B}[31m\u{9B}\u{08}", false, 2)
+        }, osc + style + "$a\nb\n�[31m��$" + reset + style + reset + " tail")
+    }
+
     func testNotRunningReplyForHibernatedTerminalCarriesWakeCommand() throws {
         let workspaceID = UUID()
         let surfaceID = UUID()

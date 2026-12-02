@@ -1,297 +1,188 @@
-import AppKit
-import CmuxFoundation
-import CmuxTerminal
-import GhosttyKit
-
-/// A row starts with one *cell*, not eleven: the ten supplementary variation
-/// selectors belong to the braille blank's grapheme in Ghostty's backing grid.
+/// Text-only counterpart of OMP's Kitty placements; consulted on copy/export, never on paint.
 enum TerminalMathMarker {
-    nonisolated static let blank: Unicode.Scalar = "\u{2800}"
+    nonisolated static let placeholder: Unicode.Scalar = "\u{10EEEE}"
 
-    nonisolated static func read(
-        _ scalars: String.UnicodeScalarView,
-        at start: String.Index
-    ) -> (id: UInt32, row: Int, end: String.Index)? {
-        guard start < scalars.endIndex, scalars[start] == blank else { return nil }
-        var end = scalars.index(after: start)
-        var bits: UInt64 = 0
-        for _ in 0..<10 {
-            guard end < scalars.endIndex else { return nil }
-            let scalar = scalars[end].value
-            guard (0xE0100...0xE010F).contains(scalar) else { return nil }
-            bits = (bits << 4) | UInt64(scalar - 0xE0100)
-            scalars.formIndex(after: &end)
+    // Indices 0...255 of Kitty's rowcolumn-diacritics.txt, as in Ghostty's graphics_unicode.zig.
+    private nonisolated static let diacritics: [UInt32] = [
+        0x0305, 0x030D, 0x030E, 0x0310, 0x0312, 0x033D, 0x033E, 0x033F, 0x0346, 0x034A, 0x034B, 0x034C, 0x0350, 0x0351, 0x0352, 0x0357,
+        0x035B, 0x0363, 0x0364, 0x0365, 0x0366, 0x0367, 0x0368, 0x0369, 0x036A, 0x036B, 0x036C, 0x036D, 0x036E, 0x036F, 0x0483, 0x0484,
+        0x0485, 0x0486, 0x0487, 0x0592, 0x0593, 0x0594, 0x0595, 0x0597, 0x0598, 0x0599, 0x059C, 0x059D, 0x059E, 0x059F, 0x05A0, 0x05A1,
+        0x05A8, 0x05A9, 0x05AB, 0x05AC, 0x05AF, 0x05C4, 0x0610, 0x0611, 0x0612, 0x0613, 0x0614, 0x0615, 0x0616, 0x0617, 0x0657, 0x0658,
+        0x0659, 0x065A, 0x065B, 0x065D, 0x065E, 0x06D6, 0x06D7, 0x06D8, 0x06D9, 0x06DA, 0x06DB, 0x06DC, 0x06DF, 0x06E0, 0x06E1, 0x06E2,
+        0x06E4, 0x06E7, 0x06E8, 0x06EB, 0x06EC, 0x0730, 0x0732, 0x0733, 0x0735, 0x0736, 0x073A, 0x073D, 0x073F, 0x0740, 0x0741, 0x0743,
+        0x0745, 0x0747, 0x0749, 0x074A, 0x07EB, 0x07EC, 0x07ED, 0x07EE, 0x07EF, 0x07F0, 0x07F1, 0x07F3, 0x0816, 0x0817, 0x0818, 0x0819,
+        0x081B, 0x081C, 0x081D, 0x081E, 0x081F, 0x0820, 0x0821, 0x0822, 0x0823, 0x0825, 0x0826, 0x0827, 0x0829, 0x082A, 0x082B, 0x082C,
+        0x082D, 0x0951, 0x0953, 0x0954, 0x0F82, 0x0F83, 0x0F86, 0x0F87, 0x135D, 0x135E, 0x135F, 0x17DD, 0x193A, 0x1A17, 0x1A75, 0x1A76,
+        0x1A77, 0x1A78, 0x1A79, 0x1A7A, 0x1A7B, 0x1A7C, 0x1B6B, 0x1B6D, 0x1B6E, 0x1B6F, 0x1B70, 0x1B71, 0x1B72, 0x1B73, 0x1CD0, 0x1CD1,
+        0x1CD2, 0x1CDA, 0x1CDB, 0x1CE0, 0x1DC0, 0x1DC1, 0x1DC3, 0x1DC4, 0x1DC5, 0x1DC6, 0x1DC7, 0x1DC8, 0x1DC9, 0x1DCB, 0x1DCC, 0x1DD1,
+        0x1DD2, 0x1DD3, 0x1DD4, 0x1DD5, 0x1DD6, 0x1DD7, 0x1DD8, 0x1DD9, 0x1DDA, 0x1DDB, 0x1DDC, 0x1DDD, 0x1DDE, 0x1DDF, 0x1DE0, 0x1DE1,
+        0x1DE2, 0x1DE3, 0x1DE4, 0x1DE5, 0x1DE6, 0x1DFE, 0x20D0, 0x20D1, 0x20D4, 0x20D5, 0x20D6, 0x20D7, 0x20DB, 0x20DC, 0x20E1, 0x20E7,
+        0x20E9, 0x20F0, 0x2CEF, 0x2CF0, 0x2CF1, 0x2DE0, 0x2DE1, 0x2DE2, 0x2DE3, 0x2DE4, 0x2DE5, 0x2DE6, 0x2DE7, 0x2DE8, 0x2DE9, 0x2DEA,
+        0x2DEB, 0x2DEC, 0x2DED, 0x2DEE, 0x2DEF, 0x2DF0, 0x2DF1, 0x2DF2, 0x2DF3, 0x2DF4, 0x2DF5, 0x2DF6, 0x2DF7, 0x2DF8, 0x2DF9, 0x2DFA,
+        0x2DFB, 0x2DFC, 0x2DFD, 0x2DFE, 0x2DFF, 0xA66F, 0xA67C, 0xA67D, 0xA6F0, 0xA6F1, 0xA8E0, 0xA8E1, 0xA8E2, 0xA8E3, 0xA8E4, 0xA8E5,
+    ]
+
+    private struct Cell {
+        let id: UInt32
+        let row: Int
+        let column: Int
+        let end: String.Index
+    }
+
+    private nonisolated static func coordinate(_ scalar: Unicode.Scalar) -> Int? {
+        var lo = 0, hi = diacritics.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if diacritics[mid] < scalar.value { lo = mid + 1 } else { hi = mid }
         }
-        let id = UInt32(bits >> 8)
-        return id == 0 ? nil : (id, Int(bits & 255), end)
+        return lo < diacritics.count && diacritics[lo] == scalar.value ? lo : nil
+    }
+
+    private nonisolated static func cell(in s: String.UnicodeScalarView, at start: String.Index) -> Cell? {
+        var i = s.index(after: start)
+        guard i < s.endIndex, let row = coordinate(s[i]) else { return nil }
+        s.formIndex(after: &i)
+        guard i < s.endIndex, let column = coordinate(s[i]) else { return nil }
+        s.formIndex(after: &i)
+        guard i < s.endIndex, s[i].value == diacritics[0x5A] else { return nil }
+        s.formIndex(after: &i)
+        var id: UInt32 = 0
+        for _ in 0..<8 {
+            guard i < s.endIndex, (0xE0100...0xE010F).contains(s[i].value) else { return nil }
+            id = (id << 4) | (s[i].value - 0xE0100)
+            s.formIndex(after: &i)
+        }
+        guard (0x5A00_0001...0x5A00_8000).contains(id),
+              i == s.endIndex || !s[i].properties.isGraphemeExtend else { return nil }
+        return Cell(id: id, row: row, column: column, end: i)
+    }
+
+    /// A VT export can contain OSC 8 link targets and other control strings. Neither their
+    /// contents nor their terminators are printable cells. Never insert source into them.
+    private nonisolated static func afterControl(in s: String.UnicodeScalarView, at start: String.Index) -> String.Index {
+        var kind = s[start].value, i = s.index(after: start)
+        if kind == 0x1B {
+            guard i < s.endIndex else { return i }
+            kind = s[i].value
+            s.formIndex(after: &i)
+            if (0x40...0x5F).contains(kind) { kind += 0x40 }  // ESC Fe → C1
+            else {
+                while (0x20...0x2F).contains(kind), i < s.endIndex {
+                    kind = s[i].value
+                    s.formIndex(after: &i)
+                }
+                return i
+            }
+        }
+        switch kind {
+        case 0x9B: // CSI, through its final byte
+            while i < s.endIndex {
+                let c = s[i].value
+                s.formIndex(after: &i)
+                if (0x40...0x7E).contains(c) { break }
+            }
+        case 0x90, 0x98, 0x9D, 0x9E, 0x9F: // DCS, SOS, OSC, PM, APC
+            while i < s.endIndex {
+                let c = s[i].value
+                s.formIndex(after: &i)
+                if c == 0x9C || (kind == 0x9D && c == 7) { break }
+                if c == 0x1B, i < s.endIndex, s[i] == "\\" { return s.index(after: i) }
+            }
+        default: break
+        }
+        return i
+    }
+
+    // Drop the single physical line break and its indentation inside one placement. Keep
+    // all Ghostty style transitions, and leave gaps containing any actual prose/UI untouched.
+    private nonisolated static func appendGap(_ gap: String.UnicodeScalarView.SubSequence, continuing: Bool, to result: inout String) {
+        guard !gap.isEmpty else { return }
+        guard continuing, gap.contains("\n") else {
+            result.unicodeScalars.append(contentsOf: gap)
+            return
+        }
+        var i = gap.startIndex, sawBreak = false, styles = ""
+        while i < gap.endIndex {
+            let start = i, c = gap[i]
+            gap.formIndex(after: &i)
+            switch c {
+            case " ", "\t": continue
+            case "\r" where i < gap.endIndex && gap[i] == "\n": continue
+            case "\n" where !sawBreak: sawBreak = true; continue
+            case "\u{1B}" where i < gap.endIndex && gap[i] == "[":
+                gap.formIndex(after: &i)
+                while i < gap.endIndex, (0x30...0x3B).contains(gap[i].value) { gap.formIndex(after: &i) }
+                if i < gap.endIndex, gap[i] == "m" {
+                    gap.formIndex(after: &i)
+                    styles.unicodeScalars.append(contentsOf: gap[start..<i])
+                    continue
+                }
+            default: break
+            }
+            result.unicodeScalars.append(contentsOf: gap)
+            return
+        }
+        result += styles
+    }
+
+    nonisolated static func source(tex: String, display: Bool) -> String {
+        let delimiter = display ? "$$" : "$"
+        var result = delimiter, previousCR = false
+        for s in tex.unicodeScalars {
+            // Source can end up in a replayed VT stream. Keep text layout, not terminal
+            // commands or lone carriage returns that move back over preceding prose.
+            switch s.value {
+            case 13: result.append("\n")
+            case 10 where previousCR: break
+            case 9, 10: result.unicodeScalars.append(s)
+            case 0...31, 127...159: result.append("\u{FFFD}")
+            default: result.unicodeScalars.append(s)
+            }
+            previousCR = s.value == 13
+        }
+        result += delimiter
+        return result
     }
 
     nonisolated static func replacingAnchors(
         in text: String,
         lookup: (UInt32) -> (tex: String, display: Bool, columns: Int)?
     ) -> String {
-        let scalars = text.unicodeScalars
-        guard var cursor = scalars.firstIndex(of: blank) else { return text }
-        var copyFrom = scalars.startIndex
-        var previous: (id: UInt32, row: Int)?
+        let s = text.unicodeScalars
+        guard s.contains(placeholder) else { return text }
+        var cursor = s.startIndex, copyFrom = cursor
+        var previous: Cell?
+        var formula: (tex: String, display: Bool, columns: Int)?
         var result = ""
-        while cursor < scalars.endIndex {
-            guard let marker = read(scalars, at: cursor), let formula = lookup(marker.id) else {
-                scalars.formIndex(after: &cursor)
+        while cursor < s.endIndex {
+            let c = s[cursor]
+            if c.value == 0x1B || (0x80...0x9F).contains(c.value) {
+                cursor = afterControl(in: s, at: cursor)
                 continue
             }
-            let gap = scalars[copyFrom..<cursor]
-            let continuation = formula.display && previous?.id == marker.id && marker.row == (previous?.row ?? -2) + 1
-            // Only collapse the whitespace introduced by stacking rows. Preserve
-            // every other selected character (including terminal UI decorations).
-            if !continuation || !gap.allSatisfy({ $0.properties.isWhitespace }) {
-                result.unicodeScalars.append(contentsOf: gap)
+            guard c == placeholder, let next = cell(in: s, at: cursor) else {
+                s.formIndex(after: &cursor)
+                continue
             }
-            if !continuation {
-                let delimiter = formula.display ? "$$" : "$"
-                result += delimiter + formula.tex + delimiter
+            if previous?.id != next.id { formula = lookup(next.id) }
+            guard let formula, next.column < formula.columns, formula.display || next.row == 0 else {
+                previous = nil
+                cursor = next.end
+                continue
             }
-            previous = (marker.id, marker.row)
-            cursor = marker.end
-            for _ in 1..<max(1, formula.columns) {
-                guard cursor < scalars.endIndex, scalars[cursor] == blank else { break }
-                let next = scalars.index(after: cursor)
-                // A clipped/overwritten reservation can meet the next anchor.
-                if next < scalars.endIndex, (0xE0100...0xE010F).contains(scalars[next].value) { break }
-                cursor = next
-            }
+            // Starting midway through any row still emits the complete source. A repeated
+            // placement of the very same image restarts its coordinates, not its image ID.
+            let continuing = previous.map {
+                $0.id == next.id && (($0.row == next.row && $0.column + 1 == next.column) || $0.row + 1 == next.row)
+            } ?? false
+            appendGap(s[copyFrom..<cursor], continuing: continuing, to: &result)
+            if !continuing { result += source(tex: formula.tex, display: formula.display) }
+            previous = next
+            cursor = next.end
             copyFrom = cursor
         }
-        guard previous != nil else { return text }
-        result.unicodeScalars.append(contentsOf: scalars[copyFrom...])
+        guard copyFrom != s.startIndex else { return text }
+        result.unicodeScalars.append(contentsOf: s[copyFrom...])
         return result
-    }
-}
-
-/// The native grid export isolates every grapheme-bearing cell into its own
-/// span, with Ghostty's physical column. No Swift/host width estimates, even
-/// after CJK, emoji, soft wrap, or a move into scrollback.
-@MainActor
-final class TerminalMathPresentation: NSView {
-    private struct Grid: Decodable {
-        struct Span: Decodable {
-            let row: Int
-            let column: Int
-            let style_id: Int
-            let cell_width: Int
-            let text: String
-        }
-        struct Style: Decodable {
-            let foreground: String
-            let background: String
-            let inverse: Bool
-            let faint: Bool
-            let invisible: Bool
-        }
-        let styles: [Style] // Ghostty assigns sequential style IDs starting at zero.
-        let row_spans: [Span]
-        let columns: Int
-    }
-
-    private struct Strip {
-        let marker: String
-        let image: CGImage?
-        let color: NSColor
-        let anchorBackground: NSColor?
-        let ink: CGRect
-        let clip: CGRect
-    }
-
-    private var strips: [Strip] = []
-    private var geometry: (columns: Int, left: CGFloat, top: CGFloat, width: CGFloat, height: CGFloat)?
-    private var outputTask: Task<Void, Never>?
-    private var scheduled = false
-    private var settleTask: Task<Void, Never>?
-    private var releaseFrameDemand: (() -> Void)?
-    private let surfaceID: UUID
-
-    init(host: GhosttyNSView, surfaceID: UUID) {
-        self.surfaceID = surfaceID
-        super.init(frame: host.bounds)
-        // Keep the native text and our transparent overlay on separate backing layers.
-        wantsLayer = true
-        autoresizingMask = [.width, .height]
-        setAccessibilityElement(false)
-        host.addSubview(self, positioned: .below, relativeTo: host.predictionOverlayView)
-        let updates = TerminalOutputUpdateHub.shared.outputUpdates(surfaceID: surfaceID)
-        outputTask = Task { @MainActor [weak self, weak host] in
-            for await _ in updates {
-                guard let self, let host, !Task.isCancelled else { return }
-                // The tee precedes Ghostty's parser. Read after coalescing, and
-                // once more on the next native frame if the parser was still busy.
-                if self.releaseFrameDemand == nil { self.releaseFrameDemand = host.retainLocalRenderedFrameNotifications() }
-                self.invalidateGrid()
-                self.scheduleSettledRead()
-            }
-        }
-        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: .ghosttyConfigDidReload, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(surfaceThemeChanged(_:)), name: .ghosttySurfaceThemeDidChange, object: nil)
-        invalidateGrid()
-    }
-
-    required init?(coder: NSCoder) { return nil }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override var acceptsFirstResponder: Bool { false }
-
-    func stop() {
-        outputTask?.cancel()
-        outputTask = nil
-        settleTask?.cancel()
-        settleTask = nil
-        releaseFrameDemand?()
-        releaseFrameDemand = nil
-        removeFromSuperview()
-    }
-
-    deinit { outputTask?.cancel(); settleTask?.cancel() }
-
-    /// The PTY tee fires before parsing; a drawable can also belong to the preceding
-    /// output batch. Capture the settled grid once after the last burst, not on idle frames.
-    private func scheduleSettledRead() {
-        settleTask?.cancel()
-        settleTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-            self?.invalidateGrid()
-        }
-    }
-
-    @objc nonisolated private func themeChanged() {
-        DispatchQueue.main.async { [weak self] in self?.invalidateGrid() }
-    }
-
-    @objc nonisolated private func surfaceThemeChanged(_ note: Notification) {
-        guard let id = note.object as? UUID else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.surfaceID == id else { return }
-            self.invalidateGrid()
-        }
-    }
-
-    func renderedFrame() {
-        guard let releaseFrameDemand else { return }
-        releaseFrameDemand()
-        self.releaseFrameDemand = nil
-        invalidateGrid()
-    }
-
-    func invalidateGrid() {
-        guard !scheduled else { return }
-        scheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self] in
-            guard let self, self.scheduled else { return }
-            self.refresh()
-        }
-    }
-
-    func refresh() {
-        scheduled = false
-        strips.removeAll(keepingCapacity: true)
-        geometry = nil
-        needsDisplay = true
-        guard let host = superview as? GhosttyNSView, let model = host.terminalSurface,
-              model.id == surfaceID, let surface = model.surface, window != nil,
-              !isHiddenOrHasHiddenAncestor else { return }
-        var m = ghostty_surface_grid_metrics_s()
-        guard ghostty_surface_grid_metrics(surface, &m), m.rows > 0, m.columns > 0,
-              m.cell_width > 0, m.cell_height > 0 else { return }
-        // No history, active-screen replay, theme payload, or intermediate plain
-        // rows. Decode while the exported buffer still owns its bytes.
-        let native = ghostty_surface_render_grid_json_v2(surface, "math", 4, 0, 0, false, false)
-        defer { ghostty_string_free(native) }
-        guard let ptr = native.ptr, native.len > 0 else { return }
-        let bytes = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: ptr), count: Int(native.len), deallocator: .none)
-        guard let grid = try? JSONDecoder().decode(Grid.self, from: bytes), grid.columns == Int(m.columns) else { return }
-        geometry = (grid.columns, m.padding_left, m.padding_top, m.cell_width, m.cell_height)
-        for (index, span) in grid.row_spans.enumerated() where span.cell_width == 1 {
-            let chars = span.text.unicodeScalars
-            guard let marker = TerminalMathMarker.read(chars, at: chars.startIndex), marker.end == chars.endIndex,
-                  grid.styles.indices.contains(span.style_id),
-                  let formula = TerminalMathStore.shared.formula(surfaceID: surfaceID, id: marker.id),
-                  marker.row < formula.rows else { continue }
-            let style = grid.styles[span.style_id]
-            guard !style.invisible, let fg = NSColor(hex: style.inverse ? style.background : style.foreground) else { continue }
-            let color = style.faint ? fg.withAlphaComponent(0.5) : fg
-            let background = NSColor(hex: style.inverse ? style.foreground : style.background)
-            // Never paint over cells that were clipped or overwritten. If a
-            // reservation soft-wraps, continue the ink on the next physical row.
-            var reserved = 1
-            var nextSpan = index + 1
-            let start = span.row * grid.columns + span.column
-            while reserved < formula.columns, nextSpan < grid.row_spans.count {
-                let next = grid.row_spans[nextSpan]
-                guard next.row * grid.columns + next.column == start + reserved else { break }
-                let limit = min(next.cell_width, formula.columns - reserved)
-                var count = 0
-                for c in next.text.unicodeScalars.prefix(limit) {
-                    guard c == TerminalMathMarker.blank else { break }
-                    count += 1
-                }
-                // Even another marker begins with a blank; it owns its own cell.
-                if next.cell_width == 1 && next.text.unicodeScalars.count != 1 { break }
-                reserved += count
-                guard count == next.cell_width else { break }
-                nextSpan += 1
-            }
-            var drawn = 0
-            while drawn < reserved {
-                let cell = start + drawn
-                let row = cell / grid.columns, col = cell % grid.columns
-                let length = min(reserved - drawn, grid.columns - col)
-                let bottom = bounds.height - m.padding_top - Double(row + 1) * m.cell_height
-                let left = m.padding_left + Double(col) * m.cell_width
-                let clip = CGRect(x: left, y: bottom, width: Double(length) * m.cell_width, height: m.cell_height)
-                let ink = CGRect(
-                    x: left + ((Double(formula.columns) - formula.cellWidthFraction) * 0.5 - Double(drawn)) * m.cell_width,
-                    y: bottom + (Double(marker.row + 1) - (Double(formula.rows) + formula.cellHeightFraction) * 0.5) * m.cell_height,
-                    width: formula.cellWidthFraction * m.cell_width,
-                    height: formula.cellHeightFraction * m.cell_height
-                )
-                strips.append(Strip(marker: span.text, image: formula.image, color: color,
-                                    anchorBackground: drawn == 0 ? background : nil, ink: ink, clip: clip))
-                drawn += length
-            }
-        }
-    }
-
-    func anchor(at point: CGPoint) -> String? {
-        strips.first { $0.clip.contains(point) }?.marker
-    }
-
-    /// A drag can start midway through the blank cells of a formula. Recover
-    /// that missing first marker using Ghostty's viewport-relative selection
-    /// origin. The remainder goes through the same decoder as full selections.
-    func prefixForPartialSelection(_ selection: GhosttyNSView.SelectionSnapshot, text: String) -> String? {
-        guard text.unicodeScalars.first == TerminalMathMarker.blank,
-              TerminalMathMarker.read(text.unicodeScalars, at: text.startIndex) == nil,
-              selection.string.unicodeScalars.first == TerminalMathMarker.blank,
-              selection.topLeft.x >= 0, let geometry else { return nil }
-        let cell = selection.range.location
-        let point = CGPoint(x: geometry.left + (CGFloat(cell % geometry.columns) + 0.5) * geometry.width,
-                            y: bounds.height - geometry.top - (CGFloat(cell / geometry.columns) + 0.5) * geometry.height)
-        return anchor(at: point)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        for strip in strips where strip.clip.intersects(dirtyRect) {
-            guard let image = strip.image else { continue }
-            context.saveGState()
-            context.clip(to: strip.clip)
-            // Some fonts show a replacement glyph for the marker's variation selectors.
-            // Only the first cell is an anchor; leave the rest of the row transparent.
-            if let bg = strip.anchorBackground, let geometry {
-                context.setFillColor(bg.cgColor)
-                context.fill(CGRect(origin: strip.clip.origin, size: CGSize(width: geometry.width, height: strip.clip.height)))
-            }
-            context.clip(to: strip.ink, mask: image)
-            context.setFillColor(strip.color.cgColor)
-            context.fill(strip.ink)
-            context.restoreGState()
-        }
     }
 }

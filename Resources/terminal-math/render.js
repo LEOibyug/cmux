@@ -83,7 +83,7 @@ window.MathJax = {
     const ctx = canvas.getContext("2d", {willReadFrequently: true});
     ctx.drawImage(image, 0, 0);
     ctx.globalCompositeOperation = "source-in";
-    ctx.fillStyle = "black";
+    ctx.fillStyle = "white";
     ctx.fillRect(0, 0, width, height);
     const bitmap = ctx.getImageData(0, 0, width, height);
     let x0 = width, y0 = height, x1 = -1, y1 = -1;

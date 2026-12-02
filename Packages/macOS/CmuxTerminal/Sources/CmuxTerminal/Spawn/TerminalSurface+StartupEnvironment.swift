@@ -86,7 +86,7 @@ extension TerminalSurface {
     ) {
         let values = [
             "CMUX_SURFACE_ID": context.surfaceId.uuidString,
-            "CMUX_INLINE_MATH": "1",
+            "CMUX_INLINE_MATH": "2",
             "CMUX_WORKSPACE_ID": context.workspaceId.uuidString,
             "CMUX_PANEL_ID": context.surfaceId.uuidString,
             "CMUX_TAB_ID": context.workspaceId.uuidString,
